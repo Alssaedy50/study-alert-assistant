@@ -1,0 +1,682 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>مساعد المحاضرات الذكي | StudyAlert</title>
+  <style>
+    :root {
+      --bg: #080d1a;
+      --surface: #111827;
+      --surface-2: #1e293b;
+      --text: #f8fafc;
+      --muted: #94a3b8;
+      --primary: #38bdf8;
+      --primary-grad: linear-gradient(135deg, #0284c7, #6366f1);
+      --accent: #10b981;
+      --danger: #f43f5e;
+      --warn: #f59e0b;
+      --border: rgba(148, 163, 184, 0.16);
+      --radius: 16px;
+    }
+    * { box-sizing: border-box; font-family: system-ui, -apple-system, "Segoe UI", Tahoma, sans-serif; }
+    body {
+      margin: 0;
+      background: radial-gradient(circle at top right, rgba(56, 189, 248, 0.08), transparent 45%), var(--bg);
+      color: var(--text);
+      line-height: 1.6;
+      min-height: 100vh;
+    }
+    header {
+      background: rgba(17, 24, 39, 0.85);
+      backdrop-filter: blur(12px);
+      border-bottom: 1px solid var(--border);
+      padding: 16px 24px;
+      position: sticky;
+      top: 0;
+      z-index: 50;
+    }
+    .header-inner {
+      max-width: 1140px;
+      margin: 0 auto;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 14px;
+    }
+    .brand h1 {
+      margin: 0;
+      font-size: 1.35rem;
+      background: linear-gradient(90deg, #38bdf8, #818cf8);
+      -webkit-background-clip: text;
+      -webkit-text-fill-color: transparent;
+    }
+    .brand p { margin: 2px 0 0; font-size: 0.84rem; color: var(--muted); }
+    .header-actions { display: flex; gap: 10px; flex-wrap: wrap; }
+    .container { max-width: 1140px; margin: 0 auto; padding: 22px 16px 70px; }
+
+    .stats {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+      gap: 12px;
+      margin-bottom: 22px;
+    }
+    .stat-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 14px 16px;
+    }
+    .stat-label { font-size: 0.8rem; color: var(--muted); }
+    .stat-val { font-size: 1.35rem; font-weight: 700; margin-top: 4px; }
+    .stat-val.ok { color: var(--accent); }
+    .stat-val.warn { color: var(--warn); }
+
+    .tabs {
+      display: flex;
+      gap: 8px;
+      margin-bottom: 20px;
+      background: var(--surface);
+      padding: 6px;
+      border-radius: 14px;
+      border: 1px solid var(--border);
+      width: fit-content;
+      flex-wrap: wrap;
+    }
+    .tab-btn {
+      background: transparent;
+      color: var(--muted);
+      border: none;
+      padding: 10px 18px;
+      border-radius: 10px;
+      cursor: pointer;
+      font-weight: 600;
+      font-size: 0.92rem;
+      transition: 0.2s;
+    }
+    .tab-btn.active {
+      background: var(--primary-grad);
+      color: #fff;
+      box-shadow: 0 4px 14px rgba(56, 189, 248, 0.25);
+    }
+    .panel { display: none; }
+    .panel.active { display: block; }
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
+      gap: 16px;
+    }
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 18px;
+      position: relative;
+      overflow: hidden;
+    }
+    .card.event-card { border-right: 4px solid var(--primary); }
+    .card.event-card.urgent {
+      border-right-color: var(--danger);
+      background: linear-gradient(135deg, rgba(244, 63, 94, 0.08), var(--surface));
+    }
+    .card h3 { margin: 0 0 8px; font-size: 1.05rem; }
+    label { display: block; font-size: 0.85rem; color: var(--muted); margin: 12px 0 4px; }
+    input, textarea {
+      width: 100%;
+      padding: 11px 14px;
+      border-radius: 12px;
+      border: 1px solid var(--border);
+      background: #0b1120;
+      color: var(--text);
+      font-size: 0.94rem;
+      outline: none;
+    }
+    input:focus, textarea:focus { border-color: var(--primary); }
+    textarea { min-height: 100px; resize: vertical; }
+    button {
+      background: var(--primary-grad);
+      color: #fff;
+      border: none;
+      border-radius: 12px;
+      padding: 10px 18px;
+      font-weight: 600;
+      cursor: pointer;
+      font-size: 0.9rem;
+      transition: 0.15s;
+    }
+    button:hover { transform: translateY(-1px); opacity: 0.95; }
+    button.secondary { background: var(--surface-2); border: 1px solid var(--border); }
+    button.success { background: linear-gradient(135deg, #059669, #10b981); }
+    button.danger { background: rgba(244, 63, 94, 0.16); color: #fda4af; border: 1px solid rgba(244, 63, 94, 0.35); padding: 6px 12px; font-size: 0.8rem; }
+    .badge {
+      display: inline-block;
+      padding: 3px 10px;
+      border-radius: 999px;
+      font-size: 0.78rem;
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      margin-left: 6px;
+    }
+    .badge.urgent { background: rgba(244, 63, 94, 0.18); border-color: var(--danger); color: #fda4af; }
+    .badge.lecture { border-color: var(--primary); color: #7dd3fc; }
+    .badge.exam { border-color: var(--warn); color: #fcd34d; }
+    .filters { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 16px; }
+    .chip {
+      padding: 7px 14px;
+      border-radius: 999px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      color: var(--muted);
+      cursor: pointer;
+      font-size: 0.85rem;
+    }
+    .chip.active { background: var(--primary-grad); color: #fff; border-color: transparent; }
+    .meta { font-size: 0.88rem; color: #e2e8f0; margin: 10px 0 6px; }
+    .muted { color: var(--muted); font-size: 0.85rem; }
+    .row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+    .toast {
+      position: fixed;
+      bottom: 20px;
+      left: 20px;
+      background: #0284c7;
+      color: #fff;
+      padding: 12px 18px;
+      border-radius: 12px;
+      box-shadow: 0 10px 30px rgba(0,0,0,0.45);
+      display: none;
+      z-index: 999;
+      max-width: 90vw;
+    }
+    .toast.error { background: #dc2626; }
+    .urgent-section {
+      background: linear-gradient(135deg, rgba(244, 63, 94, 0.12), rgba(245, 158, 11, 0.08));
+      border: 1px solid rgba(244, 63, 94, 0.35);
+      border-radius: 18px;
+      padding: 16px;
+      margin-bottom: 18px;
+    }
+    .urgent-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-bottom: 12px;
+    }
+    .info-box {
+      background: rgba(15, 23, 42, 0.55);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 14px;
+      margin-top: 14px;
+      font-size: 0.88rem;
+      line-height: 1.65;
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="header-inner">
+      <div class="brand">
+        <h1>مساعد المحاضرات الذكي — StudyAlert</h1>
+        <p>متصل سحابياً بـ Cloud Firestore • حماية قراءة فقط بدون إرسال أو سبام لتليجرام</p>
+      </div>
+      <div class="header-actions">
+        <a href="/download/app-release.apk" style="text-decoration:none">
+          <button class="secondary" type="button">📱 تحميل التطبيق (APK)</button>
+        </a>
+        <button class="secondary" type="button" onclick="enableWebNotifications()">🔔 تفعيل التنبيهات</button>
+        <button onclick="syncAll()">🔄 مزامنة القنوات</button>
+        <a href="/api/events/export.ics" style="text-decoration:none">
+          <button class="success" type="button">📅 تصدير للتقويم</button>
+        </a>
+      </div>
+    </div>
+  </header>
+
+  <div class="container">
+    <div class="stats">
+      <div class="stat-card">
+        <div class="stat-label">إجمالي المواعيد</div>
+        <div class="stat-val" id="stat-total">0</div>
+      </div>
+      <div class="stat-card">
+        <div class="stat-label">عاجل (خلال ٣–٥ أيام)</div>
+        <div class="stat-val warn" id="stat-urgent">0</div>
+      </div>
+      <div class="stat-card">
+        <div class="stat-label">القنوات المراقبة</div>
+        <div class="stat-val" id="stat-channels">0</div>
+      </div>
+      <div class="stat-card">
+        <div class="stat-label">حالة تليجرام والأمان</div>
+        <div class="stat-val" id="stat-tg">...</div>
+      </div>
+    </div>
+
+    <div class="tabs">
+      <button class="tab-btn active" onclick="switchTab('schedule', this)">📅 الجدول والعاجل</button>
+      <button class="tab-btn" onclick="switchTab('channels', this)">📡 القنوات والحساب</button>
+      <button class="tab-btn" onclick="switchTab('analyze', this)">✨ تحليل ملف أو صورة</button>
+      <button class="tab-btn" onclick="switchTab('keys', this)">🔑 المفاتيح والحدود</button>
+    </div>
+
+    <!-- Schedule Tab -->
+    <section id="tab-schedule" class="panel active">
+      <div id="urgent-section" class="urgent-section" style="display:none;">
+        <div class="urgent-header">
+          <div>
+            <h3 style="margin:0; color:#fda4af;">🚨 القسم العاجل — خلال ٣ إلى ٥ أيام قادمة</h3>
+            <p class="muted" style="margin:4px 0 0;">جداول الاختبارات القريبة، المحاضرات القادمة، التأجيلات والمهام التي تتطلب انتباهك</p>
+          </div>
+          <span class="badge urgent" id="urgent-badge-count">0</span>
+        </div>
+        <div id="urgent-list" class="grid"></div>
+      </div>
+
+      <div class="filters">
+        <span class="chip active" onclick="setFilter('all', this)">الكل</span>
+        <span class="chip" onclick="setFilter('urgent', this)">🚨 العاجل (٣–٥ أيام)</span>
+        <span class="chip" onclick="setFilter('lecture', this)">🎓 محاضرات</span>
+        <span class="chip" onclick="setFilter('exam', this)">📝 امتحانات</span>
+        <span class="chip" onclick="setFilter('assignment', this)">📌 تكاليف</span>
+      </div>
+      <div id="events-list" class="grid"></div>
+    </section>
+
+    <!-- Channels & Account Tab -->
+    <section id="tab-channels" class="panel">
+      <div class="grid">
+        <div class="card">
+          <h3>تسجيل الدخول لحسابك في تليجرام</h3>
+          <p class="muted">بعد حفظ المفاتيح في تبويب (المفاتيح)، سجل دخولك مرة واحدة فقط وستُحفظ الجلسة بشكل دائم في السحابة.</p>
+          <label>رقم الهاتف مع رمز الدولة</label>
+          <input id="tg-phone" placeholder="+967..." />
+          <div class="row" style="margin-top:12px;">
+            <button onclick="sendTgCode()">إرسال رمز التحقق</button>
+            <button class="secondary" onclick="loadUserChannels()">تحديث قائمة القنوات</button>
+          </div>
+          <label>رمز التحقق (OTP)</label>
+          <input id="tg-code" placeholder="12345" />
+          <label>كلمة مرور التحقق بخطوتين (إن وجدت)</label>
+          <input id="tg-2fa" type="password" placeholder="اختياري" />
+          <button style="margin-top:12px;" onclick="verifyTgCode()">تأكيد الدخول</button>
+        </div>
+
+        <div class="card">
+          <h3>اختر القنوات الدراسية للمراقبة</h3>
+          <p class="muted">سيقوم الذكاء الاصطناعي بقراءة كل النصوص والصور وملفات PDF في القنوات المحددة تلقائياً.</p>
+          <div id="user-channels-list" style="margin-top:12px;">
+            <p class="muted">اضغط "تحديث قائمة القنوات" بعد تسجيل الدخول.</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Instant Multimodal Analyze Tab -->
+    <section id="tab-analyze" class="panel">
+      <div class="card" style="max-width: 680px;">
+        <h3>تحليل صورة جدول أو ملف PDF أو رسالة بالذكاء الاصطناعي</h3>
+        <p class="muted">ارفع صورة جدول محاضرات أو ملف PDF أو الصق إعلاناً ليتم استخراج جميع المواعيد وترتيبها فوراً.</p>
+        <label>اسم القناة أو المادة</label>
+        <input id="direct-channel" value="جدول الدراسة" />
+        <label>إرفاق صورة أو ملف PDF</label>
+        <input id="direct-file" type="file" accept="image/*,application/pdf,.txt" />
+        <label>نص الرسالة (اختياري مع الملف)</label>
+        <textarea id="direct-text" placeholder="مثال: تم تأجيل محاضرة شبكات الحاسوب غداً الساعة 10:30..."></textarea>
+        <div style="margin-top: 14px;">
+          <button onclick="analyzeDirect()">تحليل وإضافة للجدول</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- Keys & Limits Tab -->
+    <section id="tab-keys" class="panel">
+      <div class="grid">
+        <div class="card">
+          <h3>مفاتيح الربط (تُحفظ بأمان في Cloud Firestore)</h3>
+          <label>Telegram API ID</label>
+          <input id="cfg-api-id" type="number" placeholder="30111172" />
+          <label>Telegram API Hash</label>
+          <input id="cfg-api-hash" type="password" placeholder="api_hash..." />
+          <label>Gemini API Key (الأساسي — نصوص + صور + PDF)</label>
+          <input id="cfg-gemini" type="password" placeholder="AIza..." />
+          <label>Groq API Key (احتياطي سريع — نصوص + صور + PDF نصي)</label>
+          <input id="cfg-groq" type="password" placeholder="gsk_..." />
+          <label>OpenRouter API Key (احتياطي ثالث مجاني — اختياري)</label>
+          <input id="cfg-openrouter" type="password" placeholder="sk-or-v1-..." />
+          <div style="margin-top: 16px;">
+            <button onclick="saveConfig()">حفظ المفاتيح</button>
+          </div>
+        </div>
+
+        <div class="card">
+          <h3>🛡️ أمان حساب تليجرام (حماية ضد الحظر)</h3>
+          <div class="info-box" id="safety-box">
+            <strong>وضع القراءة فقط (Read-Only):</strong> التطبيق لا يرسل أي رسائل ولا ينضم لقنوات ولا يتفاعل باسمك.<br/>
+            <strong>جلسة سحابية واحدة:</strong> تسجيل الدخول يتم مرة واحدة فقط ولا يعاد طلب OTP.<br/>
+            <strong>منع التكرار والتهدئة التلقائية:</strong> الرسائل المفحوصة لا يُعاد تحميل مرفقاتها، مع مهلة بين القنوات وإيقاف فوري عند أي تنبيه ضغط من تليجرام (FloodWait).
+          </div>
+          <h3 style="margin-top:18px;">🤖 حدود ووظائف نماذج الذكاء الاصطناعي</h3>
+          <div class="info-box">
+            <strong>1) Gemini (الأساسي):</strong> يحلل النصوص والصور وملفات PDF مباشرة بدقة عالية (ضمن الحصة المجانية الدقيقة/اليومية).<br/>
+            <strong>2) Groq (احتياطي 1):</strong> فائق السرعة عند ضغط Gemini؛ يدعم النصوص والصور (Llama 4 Scout) واستخراج نصوص PDF تلقائياً.<br/>
+            <strong>3) OpenRouter (احتياطي 2):</strong> خط أمان مجاني إضافي عند استهلاك حدود المزودين الآخرين (بحد مجاني يومي).
+          </div>
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <div id="toast" class="toast"></div>
+
+  <script>
+    let allEvents = [];
+    let currentFilter = 'all';
+    let lastNotifiedUrgentIds = new Set(JSON.parse(localStorage.getItem('notifiedUrgentIds') || '[]'));
+
+    function showToast(msg, isError = false) {
+      const t = document.getElementById('toast');
+      t.textContent = msg;
+      t.className = 'toast' + (isError ? ' error' : '');
+      t.style.display = 'block';
+      setTimeout(() => { t.style.display = 'none'; }, 4000);
+    }
+
+    function enableWebNotifications() {
+      if (!('Notification' in window)) {
+        return showToast('المتصفح لا يدعم إشعارات سطح المكتب', true);
+      }
+      Notification.requestPermission().then(perm => {
+        if (perm === 'granted') {
+          showToast('تم تفعيل إشعارات المتصفح للتنبيهات العاجلة ✓');
+          new Notification('مساعد المحاضرات الذكي', { body: 'ستصلك التنبيهات العاجلة والاختبارات هنا تلقائياً.' });
+        } else {
+          showToast('يرجى السماح بالإشعارات من إعدادات المتصفح', true);
+        }
+      });
+    }
+
+    function switchTab(name, btn) {
+      document.querySelectorAll('.panel').forEach(p => p.classList.remove('active'));
+      document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
+      document.getElementById('tab-' + name).classList.add('active');
+      btn.classList.add('active');
+    }
+
+    function setFilter(filter, el) {
+      currentFilter = filter;
+      document.querySelectorAll('.chip').forEach(c => c.classList.remove('active'));
+      el.classList.add('active');
+      renderEvents();
+    }
+
+    function typeLabel(t) {
+      return ({ lecture: 'محاضرة', exam: 'امتحان', assignment: 'تكليف', cancellation: 'تأجيل / إلغاء' }[t]) || 'إعلان';
+    }
+
+    function getDayBadge(dateStr) {
+      if (!dateStr) return '';
+      const yemenNow = new Date(Date.now() + 3 * 3600 * 1000);
+      const today = yemenNow.toISOString().slice(0, 10);
+      if (dateStr < today) return '<span class="badge" style="opacity:0.65;">منتهي</span>';
+      const diffDays = Math.round((new Date(dateStr + 'T00:00:00Z') - new Date(today + 'T00:00:00Z')) / 86400000);
+      if (diffDays === 0) return '<span class="badge" style="border-color:#22c55e;color:#86efac;">اليوم</span>';
+      if (diffDays === 1) return '<span class="badge" style="border-color:#38bdf8;color:#7dd3fc;">غداً</span>';
+      if (diffDays === 2) return '<span class="badge" style="border-color:#f59e0b;color:#fcd34d;">بعد يومين</span>';
+      if (diffDays >= 3 && diffDays <= 5) return `<span class="badge" style="border-color:#f59e0b;color:#fcd34d;">بعد ${diffDays} أيام</span>`;
+      return '';
+    }
+
+    function renderEventCardHtml(ev, yemenToday) {
+      const isPast = ev.date && ev.date < yemenToday;
+      return `
+      <div class="card event-card ${ev.is_urgent ? 'urgent' : ''}" style="${isPast ? 'opacity:0.6;' : ''}">
+        <div style="display:flex; justify-content:space-between; align-items:start; gap:8px;">
+          <h3>${ev.title}</h3>
+          <button class="danger" onclick="deleteEvent(${ev.id})">حذف</button>
+        </div>
+        <div>
+          ${getDayBadge(ev.date)}
+          <span class="badge ${ev.event_type}">${typeLabel(ev.event_type)}</span>
+          <span class="badge">${ev.course || 'عام'}</span>
+          ${ev.is_urgent ? '<span class="badge urgent">عاجل</span>' : ''}
+        </div>
+        <div class="meta">
+          ${ev.date ? `📅 ${ev.date} &nbsp;` : ''}
+          ${ev.start_time ? `⏰ ${ev.start_time}${ev.end_time ? ' - ' + ev.end_time : ''}` : ''}
+          ${ev.location_or_link ? `<br/>📍 ${ev.location_or_link}` : ''}
+        </div>
+        ${ev.notes ? `<p style="margin:6px 0; font-size:0.9rem;">${ev.notes}</p>` : ''}
+        <p class="muted" style="margin:6px 0 0;">المصدر: ${ev.channel_title}</p>
+      </div>`;
+    }
+
+    function renderEvents() {
+      const container = document.getElementById('events-list');
+      const urgentSection = document.getElementById('urgent-section');
+      const urgentList = document.getElementById('urgent-list');
+      const urgentCountBadge = document.getElementById('urgent-badge-count');
+      const yemenToday = new Date(Date.now() + 3 * 3600 * 1000).toISOString().slice(0, 10);
+
+      const urgentEvents = allEvents.filter(e => e.is_urgent);
+      document.getElementById('stat-total').textContent = allEvents.length;
+      document.getElementById('stat-urgent').textContent = urgentEvents.length;
+      urgentCountBadge.textContent = `${urgentEvents.length} مهام`;
+
+      if (currentFilter === 'all' && urgentEvents.length > 0) {
+        urgentSection.style.display = 'block';
+        urgentList.innerHTML = urgentEvents.map(ev => renderEventCardHtml(ev, yemenToday)).join('');
+      } else {
+        urgentSection.style.display = 'none';
+      }
+
+      const filtered = allEvents.filter(ev => {
+        if (currentFilter === 'all') return !ev.is_urgent;
+        if (currentFilter === 'urgent') return ev.is_urgent;
+        return ev.event_type === currentFilter;
+      });
+      if (!filtered.length) {
+        container.innerHTML = currentFilter === 'all' && urgentEvents.length > 0
+          ? ''
+          : '<div class="card"><p class="muted">لا توجد مواعيد حالياً في هذا التصنيف.</p></div>';
+        return;
+      }
+      container.innerHTML = filtered.map(ev => renderEventCardHtml(ev, yemenToday)).join('');
+    }
+
+    async function api(path, opts = {}) {
+      const res = await fetch(path, {
+        headers: { 'Content-Type': 'application/json' },
+        ...opts
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.detail || 'حدث خطأ في الطلب');
+      return data;
+    }
+
+    async function loadHealth() {
+      try {
+        const h = await api('/api/health');
+        document.getElementById('stat-channels').textContent = h.monitored_count || 0;
+        const tgEl = document.getElementById('stat-tg');
+        const safety = h.telegram_safety || {};
+        if (safety.status === 'cooldown') {
+          tgEl.textContent = `تهدئة ${safety.flood_wait_seconds}ث`;
+          tgEl.className = 'stat-val warn';
+        } else if (h.telegram_authorized) {
+          tgEl.textContent = 'متصل ومحمي ✓';
+          tgEl.className = 'stat-val ok';
+          loadUserChannels();
+        } else {
+          tgEl.textContent = 'بانتظار الدخول';
+          tgEl.className = 'stat-val warn';
+        }
+      } catch (_) {}
+    }
+
+    async function loadEvents() {
+      const data = await api('/api/events');
+      allEvents = data.events || [];
+      if ('Notification' in window && Notification.permission === 'granted') {
+        allEvents.filter(e => e.is_urgent).forEach(ev => {
+          const k = String(ev.id || ev.message_id);
+          if (!lastNotifiedUrgentIds.has(k)) {
+            lastNotifiedUrgentIds.add(k);
+            new Notification('🚨 تنبيه عاجل: ' + ev.title, {
+              body: `${ev.course || ''} ${ev.date ? '• ' + ev.date : ''}`
+            });
+          }
+        });
+        localStorage.setItem('notifiedUrgentIds', JSON.stringify(Array.from(lastNotifiedUrgentIds).slice(-100)));
+      }
+      renderEvents();
+    }
+
+    async function deleteEvent(id) {
+      await api('/api/events/' + id, { method: 'DELETE' });
+      showToast('تم حذف الموعد');
+      loadEvents();
+    }
+
+    async function saveConfig() {
+      try {
+        const gemini = document.getElementById('cfg-gemini').value.trim();
+        const groq = document.getElementById('cfg-groq').value.trim();
+        const openrouter = document.getElementById('cfg-openrouter').value.trim();
+        const apiIdVal = document.getElementById('cfg-api-id').value.trim();
+        const apiHash = document.getElementById('cfg-api-hash').value.trim();
+        if (!apiIdVal || !apiHash || (!gemini && !groq && !openrouter)) {
+          return showToast('أدخل مفاتيح تليجرام ومفتاح ذكاء اصطناعي واحد على الأقل', true);
+        }
+
+        await api('/api/config', {
+          method: 'POST',
+          body: JSON.stringify({
+            gemini_api_key: gemini,
+            groq_api_key: groq,
+            openrouter_api_key: openrouter,
+            telegram_api_id: parseInt(apiIdVal, 10),
+            telegram_api_hash: apiHash
+          })
+        });
+        showToast('تم حفظ المفاتيح في Cloud Firestore بنجاح');
+        loadHealth();
+      } catch (e) { showToast(e.message, true); }
+    }
+
+    function readFileBase64(file) {
+      return new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(reader.result);
+        reader.onerror = () => reject(new Error('تعذر قراءة الملف'));
+        reader.readAsDataURL(file);
+      });
+    }
+
+    async function analyzeDirect() {
+      try {
+        const text = document.getElementById('direct-text').value.trim();
+        const channel = document.getElementById('direct-channel').value.trim();
+        const fileInput = document.getElementById('direct-file');
+        const file = fileInput.files && fileInput.files[0];
+
+        if (!text && !file) return showToast('أدخل نصاً أو اختر صورة/ملف PDF', true);
+        showToast('جاري التحليل بالذكاء الاصطناعي...');
+
+        let res;
+        if (file) {
+          const b64 = await readFileBase64(file);
+          res = await api('/api/analyze-file', {
+            method: 'POST',
+            body: JSON.stringify({
+              channel_title: channel,
+              text,
+              file_base64: b64,
+              mime_type: file.type || 'application/pdf',
+              file_name: file.name
+            })
+          });
+        } else {
+          res = await api('/api/analyze-text', {
+            method: 'POST',
+            body: JSON.stringify({ channel_title: channel, text })
+          });
+        }
+
+        if (res.extracted) {
+          showToast(`تم استخراج ${res.count || 1} موعد وإضافته للجدول`);
+          document.getElementById('direct-text').value = '';
+          fileInput.value = '';
+          loadEvents();
+        } else {
+          showToast('لم يتعرف الذكاء الاصطناعي على مواعيد دراسية');
+        }
+      } catch (e) { showToast(e.message, true); }
+    }
+
+    async function syncAll() {
+      try {
+        showToast('جاري سحب وتحليل الرسائل والصور والملفات...');
+        const res = await api('/api/sync', { method: 'POST' });
+        showToast(`تم فحص ${res.processed} رسالة واستخراج ${res.extracted} موعد`);
+        loadEvents();
+      } catch (e) { showToast(e.message, true); }
+    }
+
+    async function sendTgCode() {
+      try {
+        const phone = document.getElementById('tg-phone').value.trim();
+        const res = await api('/api/auth/send-code', { method: 'POST', body: JSON.stringify({ phone }) });
+        if (res.status === 'already_authorized') {
+          showToast('الحساب متصل بالفعل!');
+          loadHealth();
+        } else {
+          showToast('تم إرسال رمز التحقق إلى حسابك في تليجرام');
+        }
+      } catch (e) { showToast(e.message, true); }
+    }
+
+    async function verifyTgCode() {
+      try {
+        const phone = document.getElementById('tg-phone').value.trim();
+        const code = document.getElementById('tg-code').value.trim();
+        const password = document.getElementById('tg-2fa').value;
+        const res = await api('/api/auth/verify', {
+          method: 'POST',
+          body: JSON.stringify({ phone, code, password: password || null })
+        });
+        if (res.status === '2fa_required') return showToast('أدخل كلمة مرور التحقق بخطوتين', true);
+        showToast('تم تسجيل الدخول بنجاح وحفظ الجلسة في السحابة!');
+        loadHealth();
+      } catch (e) { showToast(e.message, true); }
+    }
+
+    async function loadUserChannels() {
+      try {
+        const data = await api('/api/channels');
+        const el = document.getElementById('user-channels-list');
+        el.innerHTML = (data.channels || []).map(c => `
+          <label style="display:flex; gap:10px; align-items:center; color:var(--text); padding:6px 0; border-bottom:1px solid var(--border); cursor:pointer;">
+            <input type="checkbox" class="uc-chk" value="${c.id}" ${c.is_monitored ? 'checked' : ''} style="width:auto;" />
+            <span>${c.title} ${c.is_private ? '<span class="badge">خاصة</span>' : ''}</span>
+          </label>
+        `).join('') + '<button style="margin-top:12px;" onclick="saveUserChannels()">حفظ القنوات وبدء المراقبة</button>';
+      } catch (e) { showToast(e.message, true); }
+    }
+
+    async function saveUserChannels() {
+      try {
+        const ids = Array.from(document.querySelectorAll('.uc-chk:checked')).map(i => parseInt(i.value, 10));
+        await api('/api/channels/select', { method: 'POST', body: JSON.stringify({ channel_ids: ids }) });
+        showToast(`تم تفعيل مراقبة ${ids.length} قناة`);
+        loadHealth();
+      } catch (e) { showToast(e.message, true); }
+    }
+
+    loadHealth();
+    loadEvents();
+  </script>
+</body>
+</html>

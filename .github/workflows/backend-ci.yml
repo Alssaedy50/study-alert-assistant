@@ -1,0 +1,33 @@
+name: Backend CI Check
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  verify-backend:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.13
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Install Backend Dependencies
+        working-directory: backend
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt pypdf
+
+      - name: Syntax & App Sanity Check
+        working-directory: backend
+        run: |
+          python -m py_compile *.py
+          python -c "import main; assert main.app is not None; print('BACKEND_OK')"

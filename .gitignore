@@ -1,0 +1,27 @@
+# Python / Backend
+__pycache__/
+*.py[cod]
+*.pyo
+.venv/
+venv/
+.env*
+backend/vendor/
+backend/*.db
+backend/*.session
+backend/study_assistant_db.json
+backend/static/app-release.apk
+
+# Android / Gradle
+android-app/.gradle/
+android-app/local.properties
+android-app/build/
+android-app/app/build/
+android-app/**/build/
+*.keystore
+*.jks
+*.apk
+*.aab
+*.ap_
+.idea/
+*.iml
+.DS_Store

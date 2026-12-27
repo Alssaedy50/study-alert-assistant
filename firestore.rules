@@ -1,0 +1,45 @@
+rules_version = '2';
+
+// ===============================================================
+// Study Alert Assistant — Firestore Security Rules
+// ===============================================================
+// Target Database: ai-studio-alssaedic-e96c146d-4885-4fe7-8759-6621bd6aa161
+// Project: refined-domain-53rp2
+//
+// Security Architecture:
+//   - Server-Only Access: This Firestore Enterprise database is accessed
+//     exclusively by the Python FastAPI Cloud Run backend using server-side
+//     Google Cloud IAM credentials (google-cloud-firestore SDK).
+//   - IAM-authenticated server SDK requests bypass client security rules.
+//   - All direct client-side Web/Mobile/REST Firestore SDK access is
+//     unconditionally denied (fail-closed) across every path to protect
+//     sensitive Telegram API credentials, Telegram StringSession tokens,
+//     Gemini API keys, monitored channel IDs, and extracted study events.
+//
+// Assumed Data Model (Managed Server-Side Only):
+//   - config (key/value pairs):
+//       - telegram_api_id: string
+//       - telegram_api_hash: string (secret)
+//       - telegram_bot_token: string (secret)
+//       - telegram_session_string: string (Telethon StringSession secret)
+//       - gemini_api_key: string (secret)
+//       - bot_last_offset: string
+//   - monitored_channels:
+//       - id: int, title: string, username: string?
+//   - public_channels:
+//       - username: string, title: string
+//   - events (StudyEvent):
+//       - id: int, channel_id: int, channel_title: string, message_id: int,
+//         event_type: string, course: string, title: string, date: string?,
+//         start_time: string?, end_time: string?, location_or_link: string?,
+//         notes: string, raw_text: string, is_urgent: bool, created_at: string?
+// ===============================================================
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Deny all direct client-side reads and writes on all collections and subcollections.
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
