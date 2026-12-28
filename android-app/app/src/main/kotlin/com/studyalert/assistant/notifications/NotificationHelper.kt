@@ -2,6 +2,7 @@ package com.studyalert.assistant.notifications
 
 import android.Manifest
 import android.app.AlarmManager
+import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -18,6 +19,8 @@ import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.LocalTime
 import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.time.temporal.ChronoUnit
 import kotlin.math.abs
 
 object NotificationHelper {
@@ -39,7 +42,8 @@ object NotificationHelper {
         ).apply {
             description = "إشعارات الاختبارات والتأجيلات والمهام القريبة خلال 3-5 أيام"
             enableVibration(true)
-            vibrationPattern = longArrayOf(0, 250, 150, 250)
+            vibrationPattern = longArrayOf(0, 300, 150, 300)
+            lockscreenVisibility = Notification.VISIBILITY_PUBLIC
         }
 
         val lectureChannel = NotificationChannel(
@@ -49,6 +53,7 @@ object NotificationHelper {
         ).apply {
             description = "منبه قبل موعد المحاضرة أو التسليم"
             enableVibration(true)
+            lockscreenVisibility = Notification.VISIBILITY_PUBLIC
         }
 
         val digestChannel = NotificationChannel(
@@ -84,6 +89,35 @@ object NotificationHelper {
         }
     }
 
+    private fun parseDateSafe(raw: String?): LocalDate? {
+        if (raw.isNullOrBlank()) return null
+        val cleaned = raw.trim().replace('/', '-')
+        return runCatching { LocalDate.parse(cleaned) }.getOrElse {
+            runCatching { LocalDate.parse(cleaned, DateTimeFormatter.ofPattern("yyyy-M-d")) }.getOrNull()
+        }
+    }
+
+    private fun parseTimeSafe(raw: String?): LocalTime? {
+        if (raw.isNullOrBlank()) return null
+        val cleaned = raw.trim()
+        return runCatching { LocalTime.parse(cleaned) }.getOrElse {
+            runCatching { LocalTime.parse(cleaned, DateTimeFormatter.ofPattern("H:mm")) }.getOrNull()
+        }
+    }
+
+    fun dayCountdownLabel(dateStr: String?): String {
+        val parsed = parseDateSafe(dateStr) ?: return ""
+        val diff = ChronoUnit.DAYS.between(LocalDate.now(), parsed)
+        return when {
+            diff < 0L -> "منتهي"
+            diff == 0L -> "اليوم"
+            diff == 1L -> "غداً"
+            diff == 2L -> "بعد يومين"
+            diff in 3L..5L -> "بعد $diff أيام"
+            else -> dateStr.orEmpty()
+        }
+    }
+
     fun showNotification(
         context: Context,
         id: Int,
@@ -103,19 +137,28 @@ object NotificationHelper {
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
             )
 
+            val isUrgent = channelId == CHANNEL_URGENT
             val notification = NotificationCompat.Builder(context, channelId)
                 .setSmallIcon(android.R.drawable.ic_lock_idle_alarm)
                 .setContentTitle(title)
                 .setContentText(body)
                 .setStyle(NotificationCompat.BigTextStyle().bigText(body))
                 .setPriority(
-                    if (channelId == CHANNEL_DIGEST) NotificationCompat.PRIORITY_DEFAULT
-                    else NotificationCompat.PRIORITY_HIGH
+                    when (channelId) {
+                        CHANNEL_URGENT -> NotificationCompat.PRIORITY_MAX
+                        CHANNEL_DIGEST -> NotificationCompat.PRIORITY_DEFAULT
+                        else -> NotificationCompat.PRIORITY_HIGH
+                    }
                 )
-                .setCategory(
-                    if (channelId == CHANNEL_URGENT) NotificationCompat.CATEGORY_ALARM
-                    else NotificationCompat.CATEGORY_REMINDER
-                )
+                .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+                .apply {
+                    if (isUrgent) {
+                        setDefaults(NotificationCompat.DEFAULT_ALL)
+                        setCategory(NotificationCompat.CATEGORY_ALARM)
+                    } else {
+                        setCategory(NotificationCompat.CATEGORY_REMINDER)
+                    }
+                }
                 .setAutoCancel(true)
                 .setContentIntent(pendingIntent)
                 .build()
@@ -129,8 +172,8 @@ object NotificationHelper {
         showNotification(
             context = context,
             id = 88888,
-            title = "🚨 اختبار نظام التنبيهات الاحترافي",
-            body = "التنبيهات تعمل بنجاح! ستصلك تذكيرات قبل المحاضرات والاختبارات وملخص صباحي يومي.",
+            title = "🚨 اختبار نظام التنبيهات الدقيق",
+            body = "التنبيهات الاحترافية تعمل بدقة! ستصلك تذكيرات ليلة الاختبار، وصباح الاختبار، وقبل المحاضرة بالوقت المحدد.",
             channelId = CHANNEL_URGENT
         )
     }
@@ -149,35 +192,35 @@ object NotificationHelper {
 
         var scheduledCount = 0
         val today = LocalDate.now()
+        val nowMillis = System.currentTimeMillis()
 
         events.forEach { event ->
-            val dateStr = event.date ?: return@forEach
-            val date = runCatching { LocalDate.parse(dateStr) }.getOrNull() ?: return@forEach
+            val date = parseDateSafe(event.date) ?: return@forEach
             if (date.isBefore(today)) return@forEach
 
             val baseId = if (event.id > 0) abs(event.id) % 1000000 else abs(event.messageId.hashCode()) % 1000000
             val isUrgentChannel = event.isUrgent || event.eventType == "exam" || event.eventType == "cancellation"
             val channel = if (isUrgentChannel) CHANNEL_URGENT else CHANNEL_LECTURE
+            val dayTag = dayCountdownLabel(event.date)
 
-            // Stage 1: Pre-event alarm (at startTime - minutesBefore, or 08:00 for urgent items without time)
-            val parsedTime = event.startTime?.let { runCatching { LocalTime.parse(it) }.getOrNull() }
+            // Stage 1: Pre-event countdown alarm (at startTime - minutesBefore, or 08:00 for urgent items without time)
+            val parsedTime = parseTimeSafe(event.startTime)
             val stage1Time = parsedTime ?: if (isUrgentChannel) LocalTime.of(8, 0) else null
             if (stage1Time != null) {
                 val triggerAt = LocalDateTime.of(date, stage1Time)
                     .minusMinutes(if (parsedTime != null) settings.alertMinutesBefore.toLong() else 0L)
                 val millis = triggerAt.atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
-                if (millis > System.currentTimeMillis()) {
-                    val title = if (event.eventType == "exam") {
-                        "📝 اختبار قريب: ${event.title}"
-                    } else if (isUrgentChannel) {
-                        "🚨 تنبيه عاجل: ${event.title}"
-                    } else {
-                        "⏰ تذكير محاضرة: ${event.title}"
+                if (millis > nowMillis) {
+                    val title = when {
+                        event.eventType == "exam" -> "📝 اختبار ($dayTag): ${event.title}"
+                        isUrgentChannel -> "🚨 عاجل ($dayTag): ${event.title}"
+                        else -> "⏰ محاضرة بعد ${settings.alertMinutesBefore} د: ${event.title}"
                     }
                     val body = buildString {
                         append(event.course)
                         if (!event.startTime.isNullOrBlank()) append(" • الساعة ${event.startTime}")
-                        if (!event.locationOrLink.isNullOrBlank()) append(" | ${event.locationOrLink}")
+                        if (!event.locationOrLink.isNullOrBlank()) append(" • ${event.locationOrLink}")
+                        if (event.notes.isNotBlank()) append("\n${event.notes}")
                     }
                     if (scheduleExactOrIdle(context, baseId * 10 + 1, millis, title, body, channel)) {
                         scheduledCount++
@@ -189,11 +232,35 @@ object NotificationHelper {
             if (settings.eveningExamReminder && (event.eventType == "exam" || event.isUrgent)) {
                 val nightBefore = LocalDateTime.of(date.minusDays(1), LocalTime.of(20, 0))
                 val millisNight = nightBefore.atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
-                if (millisNight > System.currentTimeMillis()) {
-                    val title = "🌙 استعد لغداً: ${event.title}"
-                    val body = "${event.course} غداً (${event.date})${if (!event.startTime.isNullOrBlank()) " الساعة ${event.startTime}" else ""}"
+                if (millisNight > nowMillis) {
+                    val title = if (event.eventType == "exam") {
+                        "🌙 تذكير ليلة الاختبار: ${event.title}"
+                    } else {
+                        "🌙 تذكير لغداً: ${event.title}"
+                    }
+                    val body = buildString {
+                        append("${event.course} غداً (${event.date})")
+                        if (!event.startTime.isNullOrBlank()) append(" الساعة ${event.startTime}")
+                        if (!event.locationOrLink.isNullOrBlank()) append(" | ${event.locationOrLink}")
+                    }
                     if (scheduleExactOrIdle(context, baseId * 10 + 2, millisNight, title, body, CHANNEL_URGENT)) {
                         scheduledCount++
+                    }
+                }
+            }
+
+            // Stage 3: Same-day morning exam readiness alert at 06:45 AM (if exam starts at/after 08:30)
+            if (event.eventType == "exam") {
+                val examStart = parsedTime ?: LocalTime.of(9, 0)
+                if (!examStart.isBefore(LocalTime.of(8, 30))) {
+                    val morningPrep = LocalDateTime.of(date, LocalTime.of(6, 45))
+                    val millisMorning = morningPrep.atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
+                    if (millisMorning > nowMillis) {
+                        val title = "☀️ صباح الاختبار اليوم: ${event.title}"
+                        val body = "${event.course} اليوم الساعة ${event.startTime ?: "المحددة"}${if (!event.locationOrLink.isNullOrBlank()) " — القاعة: ${event.locationOrLink}" else ""}"
+                        if (scheduleExactOrIdle(context, baseId * 10 + 3, millisMorning, title, body, CHANNEL_URGENT)) {
+                            scheduledCount++
+                        }
                     }
                 }
             }
@@ -250,7 +317,7 @@ object NotificationHelper {
         runCatching {
             val am = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
             val baseId = if (event.id > 0) abs(event.id) % 1000000 else abs(event.messageId.hashCode()) % 1000000
-            listOf(baseId * 10 + 1, baseId * 10 + 2).forEach { req ->
+            listOf(baseId * 10 + 1, baseId * 10 + 2, baseId * 10 + 3).forEach { req ->
                 val pi = PendingIntent.getBroadcast(
                     context,
                     req,

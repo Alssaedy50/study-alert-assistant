@@ -16,12 +16,14 @@ from models import (
     set_last_scanned_msg_id,
 )
 
-MAX_MEDIA_BYTES = 12 * 1024 * 1024  # 12 MB
+MAX_MEDIA_BYTES = 20 * 1024 * 1024  # 20 MB
 SUPPORTED_MIMES = {
     "application/pdf",
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
     "image/jpeg",
     "image/png",
     "image/webp",
+    "image/bmp",
     "text/plain",
 }
 

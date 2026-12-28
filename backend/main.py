@@ -92,6 +92,7 @@ async def health():
         "monitored_count": monitored_count,
         "ai_status": get_config("last_ai_status", "ready"),
         "ai_provider": get_config("last_ai_provider", "Gemini" if g_key else ("Groq" if gr_key else "OpenRouter")),
+        "ai_model": get_config("last_ai_model", "gemini-4-neon" if g_key else ""),
         "telegram_safety": telegram_service.get_safety_status(),
     }
 

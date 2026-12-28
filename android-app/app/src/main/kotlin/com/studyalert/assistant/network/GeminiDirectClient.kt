@@ -16,6 +16,7 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
 import java.util.concurrent.TimeUnit
@@ -42,7 +43,7 @@ private data class GeminiExtractedBundle(
 class GeminiDirectClient {
     private val client = OkHttpClient.Builder()
         .connectTimeout(25, TimeUnit.SECONDS)
-        .readTimeout(60, TimeUnit.SECONDS)
+        .readTimeout(90, TimeUnit.SECONDS)
         .build()
 
     private val json = Json { ignoreUnknownKeys = true }
@@ -63,9 +64,11 @@ class GeminiDirectClient {
         if (apiKey.isBlank() || (messageText.isBlank() && fileBytes == null)) return@withContext emptyList()
 
         val now = LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm"))
+        val today = LocalDate.now()
+        val in5Days = today.plusDays(5).toString()
         val prompt = """
-            أنت مساعد دراسي ذكي. حلل المحتوى التالي من القناة '$channelTitle' (قد يكون نصاً أو صورة جدول أو ملف PDF).
-            الوقت المرجعي الحالي: $now
+            أنت مساعد أكاديمي فائق الدقة. حلل المحتوى التالي من القناة '$channelTitle' (نص أو صورة جدول أو ملف PDF).
+            الوقت المرجعي الحالي: $now | نطاق الأولوية العاجلة (3-5 أيام): من $today إلى $in5Days
             أعد JSON فقط بدون أي نص إضافي وفق الهيكل التالي:
             {
               "is_study_related": boolean,
@@ -83,7 +86,7 @@ class GeminiDirectClient {
                 }
               ]
             }
-            إذا كانت الصورة أو الملف يحتويان على جدول من عدة محاضرات أو امتحانات فأدرج كل موعد كعنصر مستقل في items.
+            اقرأ كل صف وعمود في الجداول المرفقة وأدرج كل موعد كعنصر مستقل في items، واجعل is_urgent = true فقط للمواعيد بين $today و $in5Days أو التغييرات العاجلة.
 
             النص المرفق:
             $messageText
@@ -114,49 +117,64 @@ class GeminiDirectClient {
             })
         }
 
-        val url = "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent?key=${apiKey.trim()}"
-        val request = Request.Builder()
-            .url(url)
-            .post(bodyJson.toString().toRequestBody("application/json".toMediaType()))
-            .build()
-
-        client.newCall(request).execute().use { response ->
-            val rawBody = response.body?.string().orEmpty()
-            if (!response.isSuccessful) {
-                throw IllegalStateException("خطأ من Gemini API (${response.code}): $rawBody")
-            }
-            val root = json.parseToJsonElement(rawBody).jsonObject
-            val candidateText = root["candidates"]
-                ?.jsonArray?.firstOrNull()
-                ?.jsonObject?.get("content")
-                ?.jsonObject?.get("parts")
-                ?.jsonArray?.firstOrNull()
-                ?.jsonObject?.get("text")
-                ?.jsonPrimitive?.content
-                ?: return@withContext emptyList()
-
-            val bundle = json.decodeFromString<GeminiExtractedBundle>(candidateText)
-            if (!bundle.is_study_related || bundle.items.isEmpty()) return@withContext emptyList()
-
-            val baseId = (System.currentTimeMillis() % 1000000).toInt()
-            bundle.items.mapIndexed { idx, item ->
-                StudyEvent(
-                    id = baseId * 10 + idx,
-                    channelId = 0L,
-                    channelTitle = channelTitle.ifBlank { "تحليل مباشر" },
-                    messageId = System.currentTimeMillis() + idx,
-                    eventType = item.event_type,
-                    course = item.course.ifBlank { "عام" },
-                    title = item.title.ifBlank { "إشعار دراسي" },
-                    date = item.date,
-                    startTime = item.start_time,
-                    endTime = item.end_time,
-                    locationOrLink = item.location_or_link,
-                    notes = item.notes,
-                    rawText = messageText.ifBlank { "[ملف/صورة]" },
-                    isUrgent = item.is_urgent
-                )
-            }
+        val models = if (fileBytes != null) {
+            listOf("gemini-4-neon", "gemini-4-carbon", "gemini-helium", "gemini-4-hydrogen", "gemini-3.5-flash-lite")
+        } else {
+            listOf("gemini-helium", "gemini-4-neon", "gemini-4-hydrogen", "gemini-3.5-flash-lite")
         }
+
+        var lastError = "تعذر الاتصال بـ Gemini"
+        for (model in models) {
+            val url = "https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent?key=${apiKey.trim()}"
+            val request = Request.Builder()
+                .url(url)
+                .post(bodyJson.toString().toRequestBody("application/json".toMediaType()))
+                .build()
+
+            val result = runCatching {
+                client.newCall(request).execute().use { response ->
+                    val rawBody = response.body?.string().orEmpty()
+                    if (!response.isSuccessful) {
+                        error("HTTP ${response.code}: $rawBody")
+                    }
+                    val root = json.parseToJsonElement(rawBody).jsonObject
+                    val candidateText = root["candidates"]
+                        ?.jsonArray?.firstOrNull()
+                        ?.jsonObject?.get("content")
+                        ?.jsonObject?.get("parts")
+                        ?.jsonArray?.firstOrNull()
+                        ?.jsonObject?.get("text")
+                        ?.jsonPrimitive?.content
+                        ?: return@use emptyList<StudyEvent>()
+
+                    val bundle = json.decodeFromString<GeminiExtractedBundle>(candidateText)
+                    if (!bundle.is_study_related || bundle.items.isEmpty()) return@use emptyList<StudyEvent>()
+
+                    val baseId = (System.currentTimeMillis() % 1000000).toInt()
+                    bundle.items.mapIndexed { idx, item ->
+                        StudyEvent(
+                            id = baseId * 10 + idx,
+                            channelId = 0L,
+                            channelTitle = channelTitle.ifBlank { "تحليل مباشر" },
+                            messageId = System.currentTimeMillis() + idx,
+                            eventType = item.event_type,
+                            course = item.course.ifBlank { "عام" },
+                            title = item.title.ifBlank { "إشعار دراسي" },
+                            date = item.date,
+                            startTime = item.start_time,
+                            endTime = item.end_time,
+                            locationOrLink = item.location_or_link,
+                            notes = item.notes,
+                            rawText = messageText,
+                            isUrgent = item.is_urgent
+                        )
+                    }
+                }
+            }
+            if (result.isSuccess) return@withContext result.getOrThrow()
+            lastError = result.exceptionOrNull()?.message ?: lastError
+        }
+
+        throw IllegalStateException("خطأ من Gemini API: $lastError")
     }
 }

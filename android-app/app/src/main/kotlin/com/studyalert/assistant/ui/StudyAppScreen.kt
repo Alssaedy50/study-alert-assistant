@@ -1129,15 +1129,15 @@ private fun SettingsTab(state: StudyUiState, viewModel: StudyViewModel) {
                     Icon(Icons.Default.Info, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(
-                        "حدود ووظائف نماذج الذكاء الاصطناعي",
+                        "أقوى نماذج الذكاء الاصطناعي وحدودها",
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.Bold
                     )
                 }
                 Text(
-                    "• Gemini (الأساسي): يقرأ النصوص والصور وملفات PDF مباشرة.\n" +
-                        "• Groq (احتياطي 1): سريع جداً للنصوص والصور + استخراج نصوص PDF تلقائياً عند ضغط جميناي.\n" +
-                        "• OpenRouter (احتياطي 2): خط احتياطي مجاني إضافي عند استهلاك الحدود اليومية.",
+                    "• Gemini (الأساسي): يبدأ بـ gemini-4-neon و gemini-4-carbon بأعلى دقة للصور وPDF (ultra_high/high)، وينتقل تلقائياً لـ gemini-helium و gemini-4-hydrogen.\n" +
+                        "• Groq (احتياطي 1): qwen/qwen3.8-27b للصور + openai/gpt-oss-120b للنصوص وPDF/Word المستخرج.\n" +
+                        "• OpenRouter (احتياطي 2): gemma-4-31b-it:free و nemotron-3.5-super-vl و nemotron-3-ultra-550b.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -1178,7 +1178,7 @@ private fun DirectAnalyzeDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("تحليل رسالة أو صورة أو PDF") },
+        title = { Text("تحليل رسالة أو صورة أو PDF/Word") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(
@@ -1188,10 +1188,18 @@ private fun DirectAnalyzeDialog(
                     modifier = Modifier.fillMaxWidth()
                 )
                 OutlinedButton(
-                    onClick = { filePicker.launch(arrayOf("image/*", "application/pdf")) },
+                    onClick = {
+                        filePicker.launch(
+                            arrayOf(
+                                "image/*",
+                                "application/pdf",
+                                "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+                            )
+                        )
+                    },
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Text(selectedLabel ?: "إرفاق صورة جدول أو ملف PDF (اختياري)")
+                    Text(selectedLabel ?: "إرفاق صورة جدول أو PDF أو Word (اختياري)")
                 }
                 OutlinedTextField(
                     value = messageText,

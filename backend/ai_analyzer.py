@@ -1,14 +1,77 @@
 import base64
 import io
 import json
+import re
+import time
+import zipfile
 from datetime import datetime, timedelta, timezone
-from typing import List, Optional
+from typing import Dict, List, Optional, Tuple
+from xml.etree import ElementTree as ET
+
 import httpx
 from google import genai
 from google.genai import types
 from pydantic import BaseModel, Field
 
 from models import StudyEvent, set_config
+
+_ARABIC_WEEKDAYS = {
+    0: "الإثنين",
+    1: "الثلاثاء",
+    2: "الأربعاء",
+    3: "الخميس",
+    4: "الجمعة",
+    5: "السبت",
+    6: "الأحد",
+}
+
+_DIGIT_TRANS = str.maketrans("٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹", "01234567890123456789")
+
+# Cache models rejected due to API key tier (403/404/billing-required) for 1 hour
+_UNSUPPORTED_MODEL_CACHE: Dict[Tuple[str, str], float] = {}
+
+
+def _to_ascii_digits(val: str) -> str:
+    return val.translate(_DIGIT_TRANS)
+
+
+def _normalize_date(raw: Optional[str]) -> Optional[str]:
+    if not raw:
+        return None
+    cleaned = _to_ascii_digits(str(raw).strip()).replace("/", "-")
+    m = re.search(r"(\d{4})-(\d{1,2})-(\d{1,2})", cleaned)
+    if not m:
+        return None
+    y, mo, d = int(m.group(1)), int(m.group(2)), int(m.group(3))
+    try:
+        return datetime(y, mo, d).strftime("%Y-%m-%d")
+    except ValueError:
+        return None
+
+
+def _normalize_time(raw: Optional[str]) -> Optional[str]:
+    if not raw:
+        return None
+    cleaned = _to_ascii_digits(str(raw).strip()).lower()
+    is_pm = any(tok in cleaned for tok in ("pm", "p.m", "مساء", "م"))
+    is_am = any(tok in cleaned for tok in ("am", "a.m", "صباح", "ص"))
+    m = re.search(r"(\d{1,2}):(\d{2})", cleaned)
+    if not m:
+        m_hour = re.search(r"\b(\d{1,2})\b", cleaned)
+        if not m_hour:
+            return None
+        hh, mm = int(m_hour.group(1)), 0
+    else:
+        hh, mm = int(m.group(1)), int(m.group(2))
+
+    if is_pm and 1 <= hh < 12:
+        hh += 12
+    elif is_am and hh == 12:
+        hh = 0
+
+    if 0 <= hh <= 23 and 0 <= mm <= 59:
+        return f"{hh:02d}:{mm:02d}"
+    return None
 
 
 class ExtractedStudyItem(BaseModel):
@@ -44,12 +107,32 @@ def _extract_pdf_text(file_bytes: Optional[bytes]) -> str:
 
         reader = PdfReader(io.BytesIO(file_bytes))
         chunks: List[str] = []
-        for page in reader.pages[:15]:
+        for idx, page in enumerate(reader.pages[:25]):
             txt = page.extract_text() or ""
             if txt.strip():
-                chunks.append(txt.strip())
+                chunks.append(f"[صفحة {idx + 1}]\n{txt.strip()}")
         joined = "\n".join(chunks)
-        return joined[:14000]
+        return joined[:22000]
+    except Exception:
+        return ""
+
+
+def _extract_docx_text(file_bytes: Optional[bytes]) -> str:
+    if not file_bytes:
+        return ""
+    try:
+        with zipfile.ZipFile(io.BytesIO(file_bytes)) as zf:
+            if "word/document.xml" not in zf.namelist():
+                return ""
+            xml_bytes = zf.read("word/document.xml")
+        root = ET.fromstring(xml_bytes)
+        lines: List[str] = []
+        for para in root.iter():
+            if para.tag.endswith("}p"):
+                texts = [el.text for el in para.iter() if el.tag.endswith("}t") and el.text]
+                if texts:
+                    lines.append("".join(texts))
+        return "\n".join(lines)[:22000]
     except Exception:
         return ""
 
@@ -58,25 +141,28 @@ def _build_prompt(channel_title: str, ref_date: str, text: str, file_name: Optio
     now_yemen = datetime.now(timezone.utc) + timedelta(hours=3)
     today_yemen = now_yemen.strftime("%Y-%m-%d")
     in_5_days_yemen = (now_yemen + timedelta(days=5)).strftime("%Y-%m-%d")
+    week_map = " | ".join(
+        f"{_ARABIC_WEEKDAYS[(now_yemen + timedelta(days=i)).weekday()]} {(now_yemen + timedelta(days=i)).strftime('%Y-%m-%d')}"
+        for i in range(7)
+    )
     prompt = (
-        f"أنت مساعد دراسي ذكي. حلل المحتوى التالي الوارد من قناة تليجرام الدراسية '{channel_title}'.\n"
-        f"تاريخ اليوم الحالي (بتوقيت اليمن): {today_yemen}\n"
+        f"أنت مساعد أكاديمي فائق الدقة. مهمتك تحليل المحتوى الوارد من قناة تليجرام الدراسية '{channel_title}' واستخراج المواعيد والمهام بدقة تامة دون تخمين أو اختلاق.\n"
+        f"الوقت الحالي (بتوقيت اليمن UTC+3): {now_yemen.strftime('%Y-%m-%d %H:%M')} ({_ARABIC_WEEKDAYS[now_yemen.weekday()]})\n"
+        f"مرجع أيام الأسبوع السبعة القادمة: {week_map}\n"
         f"نطاق الأولوية العاجلة القريب (3 إلى 5 أيام): من {today_yemen} إلى {in_5_days_yemen}\n"
-        f"تاريخ ووقت إرسال الرسالة المرجعي: {ref_date}\n"
-        "قد يحتوي المحتوى على نص أو صورة (مثل صورة جدول محاضرات/اختبارات/سبورة) أو ملف PDF/مستند.\n"
-        "استخرج جميع المواعيد والمهام الدراسية: محاضرات (lecture)، امتحانات/كويزات/جداول اختبارات (exam)، تكاليف/واجبات (assignment)، تأجيل/إلغاء/تغيير قاعة (cancellation)، أو مهام وإعلانات مهمة يجب أن يعلم بها الطالب (announcement).\n"
-        "إذا كانت الصورة أو الملف يحتويان على جدول من عدة محاضرات أو امتحانات فأدرج كل موعد كعنصر مستقل داخل items.\n"
-        "إذا ذُكر يوم نسبي مثل (غداً، اليوم، الأحد القادم، هذا الأسبوع) فاحسب التاريخ بصيغة YYYY-MM-DD بناءً على تاريخ إرسال الرسالة المرجعي.\n"
-        f"اجعل is_urgent = true فقط إذا:\n"
-        f"1) كان تاريخ الموعد بين {today_yemen} و {in_5_days_yemen} (خلال 3 إلى 5 أيام قادمة: جدول اختبارات، محاضرة قادمة، تكليف، تأجيل، أو مهمة يرى المساعد أن الطالب يجب أن ينتبه لها)، أو\n"
-        f"2) كانت مهمة/تغيير عاجل بدون تاريخ واضح يمس الدراسة حالياً.\n"
-        f"أما المواعيد القديمة التي فات تاريخها قبل {today_yemen} أو الأبعد من {in_5_days_yemen} فاجعل is_urgent = false دائماً.\n"
-        "إذا كان المحتوى مجرد دردشة غير دراسية فاجعل is_study_related = false و items فارغة.\n"
+        f"تاريخ ووقت إرسال الرسالة المرجعي: {ref_date}\n\n"
+        "قواعد الاستخراج الدقيقة للصور والملفات (جداول، إعلانات، سبورات، PDF، Word):\n"
+        "1) اقرأ جميع الخلايا والصفوف والأعمدة في الجداول المرفقة بعناية؛ أدرج كل اختبار أو محاضرة أو تكليف كعنصر مستقل في items.\n"
+        "2) استخرج دائماً: اسم المادة (course)، عنوان واضح مختصر، التاريخ بصيغة YYYY-MM-DD، وقت البداية والنهاية بصيغة 24 ساعة HH:MM، رقم القاعة/المعمل/الرابط، وأي شروط مهمة (مثل: إحضار البطاقة الجامعية، الحضور قبل 15 دقيقة، المحاضرات المقررة بالاختبار) داخل notes.\n"
+        "3) إذا ذُكر يوم أسبوع فقط في جدول أسبوعي أو رسالة حديثة (مثل غداً، يوم الأربعاء) فطابقه مع مرجع أيام الأسبوع أعلاه بناءً على تاريخ إرسال الرسالة.\n"
+        "4) تصنيف النوع event_type: exam (امتحان/كويز/نهائي/نصفي/عملي)، cancellation (تأجيل/إلغاء/نقل موعد/تغيير قاعة)، assignment (تكليف/بحث/مشروع/تسليم)، lecture (محاضرة/سكشن/لاب)، announcement (توجيه أو مهمة هامة).\n"
+        f"5) الأولوية (is_urgent): اجعلها true فقط إذا كان التاريخ بين {today_yemen} و {in_5_days_yemen} أو كانت مهمة/تغيير قاعة عاجل؛ واجعلها false تماماً لأي موعد قديم قبل {today_yemen} أو بعد {in_5_days_yemen}.\n"
+        "6) إذا كان المحتوى دردشة عادية لا تحتوي مواعيد أو مهام دراسية فاجعل is_study_related = false و items = [].\n\n"
         "أعد JSON فقط يطابق هذا الشكل: "
         '{"is_study_related": bool, "items": [{"event_type": "lecture|exam|assignment|cancellation|announcement", '
         '"course": "اسم المادة", "title": "عنوان مختصر", "date": "YYYY-MM-DD|null", '
         '"start_time": "HH:MM|null", "end_time": "HH:MM|null", "location_or_link": "المكان|null", '
-        '"notes": "ملخص", "is_urgent": bool}]}\n'
+        '"notes": "ملخص دقيق", "is_urgent": bool}]}\n'
     )
     if file_name:
         prompt += f"اسم الملف المرفق: {file_name}\n"
@@ -101,32 +187,127 @@ def _extract_json_block(raw: str) -> dict:
     return json.loads(cleaned)
 
 
+def _is_tier_error(exc: Exception) -> bool:
+    msg = str(exc).lower()
+    return any(
+        tok in msg
+        for tok in (
+            "free tier",
+            "billing",
+            "not found",
+            "404",
+            "not supported for",
+            "permission_denied",
+            "403",
+        )
+    )
+
+
 def _call_gemini(
     api_key: str,
     prompt: str,
     file_bytes: Optional[bytes],
     mime_type: Optional[str],
-) -> ExtractedStudyBundle:
-    client = genai.Client(api_key=api_key, http_options={"timeout": 20_000})
-    contents: list = [prompt]
-    if file_bytes is not None and mime_type is not None:
-        contents.append(types.Part.from_bytes(data=file_bytes, mime_type=mime_type))
+) -> Tuple[ExtractedStudyBundle, str]:
+    client = genai.Client(api_key=api_key, http_options={"timeout": 45_000})
+    is_image = bool(file_bytes and mime_type and mime_type.startswith("image/"))
+    is_pdf = bool(file_bytes and mime_type == "application/pdf")
+    has_rich_media = is_image or is_pdf
 
+    # Prefer frontier Gemini 4 models for multimodal schedules & PDFs, cascading cleanly to free-tier models
+    candidate_models = (
+        (
+            "gemini-4-neon",
+            "gemini-4-carbon",
+            "gemini-helium",
+            "gemini-4-hydrogen",
+            "gemini-3.8-flash",
+            "gemini-3.5-flash-lite",
+        )
+        if has_rich_media
+        else (
+            "gemini-helium",
+            "gemini-4-neon",
+            "gemini-4-hydrogen",
+            "gemini-3.8-flash",
+            "gemini-3.5-flash-lite",
+        )
+    )
+
+    now_ts = time.time()
     last_err = None
-    for model_name in ("gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-helium"):
+    b64_data = base64.b64encode(file_bytes).decode("ascii") if (file_bytes and (is_image or is_pdf)) else None
+
+    for model_name in candidate_models:
+        cache_key = (api_key[-8:], model_name)
+        if _UNSUPPORTED_MODEL_CACHE.get(cache_key, 0.0) > now_ts:
+            continue
+
+        # Attempt 1: Modern Interactions API with high/ultra_high media_resolution & structured schema
         try:
-            response = client.models.generate_content(
+            inter_input: list = [{"type": "text", "text": prompt}]
+            if b64_data and is_image and mime_type:
+                inter_input.append(
+                    {
+                        "type": "image",
+                        "data": b64_data,
+                        "mime_type": mime_type,
+                        "resolution": "ultra_high",
+                    }
+                )
+            elif b64_data and is_pdf:
+                inter_input.append(
+                    {
+                        "type": "document",
+                        "data": b64_data,
+                        "mime_type": "application/pdf",
+                        "resolution": "high",
+                    }
+                )
+
+            gen_cfg: dict = {"temperature": 0.1}
+            if model_name.startswith(("gemini-4-", "gemini-helium", "gemini-3.8")):
+                gen_cfg["thinking_level"] = "medium" if has_rich_media else "low"
+
+            interaction = client.interactions.create(
                 model=model_name,
-                contents=contents,
-                config=types.GenerateContentConfig(
-                    response_mime_type="application/json",
-                    response_schema=ExtractedStudyBundle,
-                    temperature=0.1,
-                ),
+                input=inter_input,
+                generation_config=gen_cfg,
+                response_format={
+                    "type": "text",
+                    "mime_type": "application/json",
+                    "schema": ExtractedStudyBundle.model_json_schema(),
+                },
+                store=False,
             )
-            return ExtractedStudyBundle(**json.loads(response.text))
-        except Exception as exc:
-            last_err = exc
+            raw_out = interaction.output_text or ""
+            return ExtractedStudyBundle.model_validate_json(raw_out), model_name
+        except Exception as inter_exc:
+            if _is_tier_error(inter_exc):
+                _UNSUPPORTED_MODEL_CACHE[cache_key] = now_ts + 3600
+                last_err = inter_exc
+                continue
+
+            # Attempt 2: generate_content fallback for the same model (e.g. if ultra_high or field differs)
+            try:
+                contents: list = [prompt]
+                if file_bytes is not None and mime_type is not None:
+                    contents.append(types.Part.from_bytes(data=file_bytes, mime_type=mime_type))
+                response = client.models.generate_content(
+                    model=model_name,
+                    contents=contents,
+                    config=types.GenerateContentConfig(
+                        response_mime_type="application/json",
+                        response_schema=ExtractedStudyBundle,
+                        temperature=0.1,
+                    ),
+                )
+                return ExtractedStudyBundle(**_extract_json_block(response.text)), model_name
+            except Exception as gen_exc:
+                if _is_tier_error(gen_exc):
+                    _UNSUPPORTED_MODEL_CACHE[cache_key] = now_ts + 3600
+                last_err = gen_exc
+
     raise RuntimeError(f"Gemini: {last_err}")
 
 
@@ -139,13 +320,13 @@ def _call_openai_compat(
     mime_type: Optional[str],
     extra_headers: Optional[dict] = None,
     provider_label: str = "AI",
-) -> ExtractedStudyBundle:
+) -> Tuple[ExtractedStudyBundle, str]:
     is_image = bool(file_bytes and mime_type and mime_type.startswith("image/"))
     if is_image and file_bytes is not None and mime_type is not None:
         b64 = base64.b64encode(file_bytes).decode("ascii")
         user_content: object = [
             {"type": "text", "text": prompt},
-            {"type": "image_url", "image_url": {"url": f"data:{mime_type};base64,{b64}"}},
+            {"type": "image_url", "image_url": {"url": f"data:{mime_type};base64,{b64}", "detail": "high"}},
         ]
     else:
         user_content = prompt
@@ -158,7 +339,7 @@ def _call_openai_compat(
         headers.update(extra_headers)
 
     last_err = None
-    with httpx.Client(timeout=20.0) as http:
+    with httpx.Client(timeout=40.0) as http:
         for model in models:
             try:
                 payload = {
@@ -175,7 +356,7 @@ def _call_openai_compat(
                     raise RuntimeError(f"HTTP {resp.status_code}: {resp.text[:250]}")
                 data = resp.json()
                 content = data["choices"][0]["message"]["content"]
-                return ExtractedStudyBundle(**_extract_json_block(content))
+                return ExtractedStudyBundle(**_extract_json_block(content)), model
             except Exception as exc:
                 last_err = exc
     raise RuntimeError(f"{provider_label}: {last_err}")
@@ -199,48 +380,65 @@ def analyze_message_with_gemini(
     if not has_text and not has_media:
         return []
 
-    ref_date = message_date_iso or datetime.now().strftime("%Y-%m-%d %H:%M")
-    prompt = _build_prompt(channel_title, ref_date, text, file_name)
+    ref_date = message_date_iso or datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M")
     is_image = bool(mime_type and mime_type.startswith("image/"))
     is_pdf = mime_type == "application/pdf"
+    is_docx = bool(
+        mime_type
+        and (
+            "wordprocessingml" in mime_type
+            or (file_name and file_name.lower().endswith(".docx"))
+        )
+    )
+
+    # Extract text from Word (.docx) or plain-text files directly so ALL models can read them
+    doc_text = ""
+    if is_docx and file_bytes:
+        doc_text = _extract_docx_text(file_bytes)
+    elif mime_type and mime_type.startswith("text/") and file_bytes:
+        doc_text = file_bytes.decode("utf-8", errors="ignore")[:22000]
+
+    # Pre-extract PDF text as supplementary context (for scanned PDFs Gemini reads visuals + native text)
+    pdf_text = _extract_pdf_text(file_bytes) if is_pdf else ""
+
+    gemini_text = text
+    if doc_text.strip():
+        gemini_text = f"{text}\n\n[محتوى المستند]:\n{doc_text}".strip()
+    elif pdf_text.strip():
+        # Pass PDF text alongside the native PDF bytes for maximum Arabic accuracy
+        gemini_text = f"{text}\n\n[نص مستخرج من PDF للمساعدة]:\n{pdf_text[:8000]}".strip()
+
+    prompt = _build_prompt(channel_title, ref_date, gemini_text, file_name)
+    gemini_bytes = file_bytes if (is_image or is_pdf) else None
+    gemini_mime = mime_type if (is_image or is_pdf) else None
 
     bundle: Optional[ExtractedStudyBundle] = None
     provider_used: Optional[str] = None
+    model_used: Optional[str] = None
     errors: List[str] = []
 
     if api_key and api_key.strip():
         try:
-            bundle = _call_gemini(api_key.strip(), prompt, file_bytes, mime_type)
+            bundle, model_used = _call_gemini(api_key.strip(), prompt, gemini_bytes, gemini_mime)
             provider_used = "Gemini"
         except Exception as exc:
             errors.append(str(exc))
 
-    fallback_prompt = prompt
-    fallback_has_text = has_text
-    if bundle is None and not is_image and file_bytes:
-        extracted_doc_text = ""
-        if is_pdf:
-            extracted_doc_text = _extract_pdf_text(file_bytes)
-        elif mime_type and mime_type.startswith("text/"):
-            extracted_doc_text = file_bytes.decode("utf-8", errors="ignore")[:14000]
-        if extracted_doc_text.strip():
-            fallback_prompt = _build_prompt(
-                channel_title,
-                ref_date,
-                f"{text}\n\n[محتوى الملف المستخرج]:\n{extracted_doc_text}".strip(),
-                file_name,
-            )
-            fallback_has_text = True
+    fallback_text = gemini_text
+    if is_pdf and pdf_text.strip():
+        fallback_text = f"{text}\n\n[محتوى ملف PDF المستخرج]:\n{pdf_text}".strip()
+    fallback_has_text = bool(fallback_text.strip())
+    fallback_prompt = _build_prompt(channel_title, ref_date, fallback_text, file_name)
 
-    # Fallback to Groq (supports text, extracted PDFs, and images via Llama 4 Scout)
+    # Fallback 1: Groq strongest verified models (Qwen 3.8 27B Vision & OpenAI GPT-OSS 120B)
     if bundle is None and groq_api_key and groq_api_key.strip() and (fallback_has_text or is_image):
         groq_models = (
-            ("meta-llama/llama-4-scout-17b-16e-instruct",)
+            ("qwen/qwen3.8-27b", "meta-llama/llama-4-scout-17b-16e-instruct")
             if is_image
-            else ("llama-3.3-70b-versatile", "llama-3.1-8b-instant")
+            else ("openai/gpt-oss-120b", "qwen/qwen3.8-27b", "llama-3.3-70b-versatile", "llama-3.1-8b-instant")
         )
         try:
-            bundle = _call_openai_compat(
+            bundle, model_used = _call_openai_compat(
                 endpoint="https://api.groq.com/openai/v1/chat/completions",
                 api_key=groq_api_key,
                 models=groq_models,
@@ -253,15 +451,24 @@ def analyze_message_with_gemini(
         except Exception as exc:
             errors.append(str(exc))
 
-    # Fallback to OpenRouter (free vision, text, and extracted PDF text models)
+    # Fallback 2: OpenRouter strongest free multimodal & reasoning models
     if bundle is None and openrouter_api_key and openrouter_api_key.strip() and (fallback_has_text or is_image):
         or_models = (
-            ("google/gemma-3-27b-it:free", "openrouter/free")
+            (
+                "google/gemma-4-31b-it:free",
+                "nvidia/nemotron-3.5-super-vl:free",
+                "google/gemma-4-26b-a4b-it:free",
+                "openrouter/free",
+            )
             if is_image
-            else ("meta-llama/llama-3.3-70b-instruct:free", "openrouter/free")
+            else (
+                "nvidia/nemotron-3-ultra-550b-a55b:free",
+                "google/gemma-4-31b-it:free",
+                "openrouter/free",
+            )
         )
         try:
-            bundle = _call_openai_compat(
+            bundle, model_used = _call_openai_compat(
                 endpoint="https://openrouter.ai/api/v1/chat/completions",
                 api_key=openrouter_api_key,
                 models=or_models,
@@ -278,6 +485,8 @@ def analyze_message_with_gemini(
     if provider_used:
         try:
             set_config("last_ai_provider", provider_used)
+            if model_used:
+                set_config("last_ai_model", model_used)
         except Exception:
             pass
 
@@ -293,17 +502,23 @@ def analyze_message_with_gemini(
     events: List[StudyEvent] = []
     for idx, item in enumerate(bundle.items):
         unique_msg_id = message_id * 100 + idx if len(bundle.items) > 1 else message_id
+        norm_date = _normalize_date(item.date)
+        norm_start = _normalize_time(item.start_time)
+        norm_end = _normalize_time(item.end_time)
+        ev_type = (item.event_type or "announcement").strip().lower()
+        if ev_type not in ("lecture", "exam", "assignment", "cancellation", "announcement"):
+            ev_type = "announcement"
         events.append(
             StudyEvent(
                 channel_id=channel_id,
                 channel_title=channel_title,
                 message_id=unique_msg_id,
-                event_type=item.event_type,
+                event_type=ev_type,
                 course=item.course or "عام",
                 title=item.title or "إشعار دراسي",
-                date=item.date,
-                start_time=item.start_time,
-                end_time=item.end_time,
+                date=norm_date,
+                start_time=norm_start,
+                end_time=norm_end,
                 location_or_link=item.location_or_link,
                 notes=item.notes,
                 raw_text=raw_summary,

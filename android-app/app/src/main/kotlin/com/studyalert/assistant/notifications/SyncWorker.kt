@@ -24,7 +24,9 @@ class SyncWorker(
         return runCatching {
             val api = BackendApiClient()
             val events = api.getEvents(settings.serverUrl)
-            val previousIds = store.loadCachedEvents().map { "${it.channelId}_${it.messageId}" }.toSet()
+            val previousFingerprints = store.loadCachedEvents()
+                .map { "${it.channelId}_${it.messageId}_${it.date}_${it.startTime}" }
+                .toSet()
             store.saveCachedEvents(events)
 
             NotificationHelper.scheduleAllAlarms(applicationContext, events, settings)
@@ -32,15 +34,17 @@ class SyncWorker(
             if (settings.notificationsEnabled) {
                 val today = LocalDate.now().toString()
                 events.forEach { event ->
-                    val uniqueKey = "${event.channelId}_${event.messageId}"
+                    val fp = "${event.channelId}_${event.messageId}_${event.date}_${event.startTime}"
                     val isUpcoming = event.date == null || event.date >= today
-                    if (uniqueKey !in previousIds && event.isUrgent && isUpcoming) {
-                        val prefix = if (event.eventType == "exam") "📝 اختبار قريب" else "🚨 تنبيه عاجل"
+                    if (fp !in previousFingerprints && event.isUrgent && isUpcoming) {
+                        val dayTag = NotificationHelper.dayCountdownLabel(event.date)
+                        val daySuffix = if (dayTag.isNotBlank()) " ($dayTag)" else ""
+                        val prefix = if (event.eventType == "exam") "📝 اختبار$daySuffix" else "🚨 عاجل$daySuffix"
                         NotificationHelper.showNotification(
                             context = applicationContext,
                             id = event.id + 50000,
                             title = "$prefix: ${event.title}",
-                            body = "${event.course}${if (!event.date.isNullOrBlank()) " (${event.date})" else ""} — ${event.notes.ifBlank { event.rawText.take(110) }}",
+                            body = "${event.course}${if (!event.startTime.isNullOrBlank()) " • ${event.startTime}" else ""}${if (!event.locationOrLink.isNullOrBlank()) " | ${event.locationOrLink}" else ""}\n${event.notes.ifBlank { event.rawText.take(110) }}",
                             channelId = NotificationHelper.CHANNEL_URGENT
                         )
                     }

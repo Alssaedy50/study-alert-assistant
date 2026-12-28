@@ -322,7 +322,7 @@
         <label>اسم القناة أو المادة</label>
         <input id="direct-channel" value="جدول الدراسة" />
         <label>إرفاق صورة أو ملف PDF</label>
-        <input id="direct-file" type="file" accept="image/*,application/pdf,.txt" />
+        <input id="direct-file" type="file" accept="image/*,application/pdf,.docx,.txt" />
         <label>نص الرسالة (اختياري مع الملف)</label>
         <textarea id="direct-text" placeholder="مثال: تم تأجيل محاضرة شبكات الحاسوب غداً الساعة 10:30..."></textarea>
         <div style="margin-top: 14px;">
@@ -342,7 +342,7 @@
           <input id="cfg-api-hash" type="password" placeholder="api_hash..." />
           <label>Gemini API Key (الأساسي — نصوص + صور + PDF)</label>
           <input id="cfg-gemini" type="password" placeholder="AIza..." />
-          <label>Groq API Key (احتياطي سريع — نصوص + صور + PDF نصي)</label>
+          <label>Groq API Key (احتياطي سريع — نصوص + صور + PDF/DOCX)</label>
           <input id="cfg-groq" type="password" placeholder="gsk_..." />
           <label>OpenRouter API Key (احتياطي ثالث مجاني — اختياري)</label>
           <input id="cfg-openrouter" type="password" placeholder="sk-or-v1-..." />
@@ -358,11 +358,11 @@
             <strong>جلسة سحابية واحدة:</strong> تسجيل الدخول يتم مرة واحدة فقط ولا يعاد طلب OTP.<br/>
             <strong>منع التكرار والتهدئة التلقائية:</strong> الرسائل المفحوصة لا يُعاد تحميل مرفقاتها، مع مهلة بين القنوات وإيقاف فوري عند أي تنبيه ضغط من تليجرام (FloodWait).
           </div>
-          <h3 style="margin-top:18px;">🤖 حدود ووظائف نماذج الذكاء الاصطناعي</h3>
+          <h3 style="margin-top:18px;">🤖 أقوى نماذج الذكاء الاصطناعي وحدودها</h3>
           <div class="info-box">
-            <strong>1) Gemini (الأساسي):</strong> يحلل النصوص والصور وملفات PDF مباشرة بدقة عالية (ضمن الحصة المجانية الدقيقة/اليومية).<br/>
-            <strong>2) Groq (احتياطي 1):</strong> فائق السرعة عند ضغط Gemini؛ يدعم النصوص والصور (Llama 4 Scout) واستخراج نصوص PDF تلقائياً.<br/>
-            <strong>3) OpenRouter (احتياطي 2):</strong> خط أمان مجاني إضافي عند استهلاك حدود المزودين الآخرين (بحد مجاني يومي).
+            <strong>1) Google Gemini (الأساسي):</strong> يستخدم <code>gemini-4-neon</code> و<code>gemini-4-carbon</code> بدقة عالية (<code>ultra_high</code> للصور و<code>high</code> لـ PDF)، مع انتقال تلقائي إلى <code>gemini-helium</code> و<code>gemini-4-hydrogen</code> و<code>gemini-3.8-flash</code> للمفاتيح المجانية.<br/>
+            <strong>2) Groq (احتياطي 1):</strong> <code>qwen/qwen3.8-27b</code> لتحليل الصور و<code>openai/gpt-oss-120b</code> + <code>llama-3.3-70b-versatile</code> للنصوص وملفات PDF/Word المستخرجة.<br/>
+            <strong>3) OpenRouter (احتياطي 2):</strong> <code>google/gemma-4-31b-it:free</code> و<code>nvidia/nemotron-3.5-super-vl:free</code> للصور و<code>nemotron-3-ultra-550b:free</code> للنصوص (حتى 50–1000 طلب مجاني يومياً).
           </div>
         </div>
       </div>

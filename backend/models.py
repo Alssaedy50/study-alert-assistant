@@ -256,6 +256,7 @@ def list_events(limit: int = 100) -> List[StudyEvent]:
 
     now_yemen = datetime.now(timezone.utc) + timedelta(hours=3)
     today_str = now_yemen.strftime("%Y-%m-%d")
+    now_time_str = now_yemen.strftime("%H:%M")
     in_5_days_str = (now_yemen + timedelta(days=5)).strftime("%Y-%m-%d")
 
     urgent_keywords = (
@@ -289,10 +290,22 @@ def list_events(limit: int = 100) -> List[StudyEvent]:
         if not raw:
             continue
         ev = StudyEvent(**raw)
+        finished_earlier_today = False
         if ev.date:
             if ev.date < today_str:
                 # Past events are never urgent
                 ev.is_urgent = False
+            elif ev.date == today_str:
+                cutoff = ev.end_time or ev.start_time
+                if cutoff and cutoff < now_time_str:
+                    finished_earlier_today = True
+                    ev.is_urgent = False
+                elif ev.event_type in ("exam", "cancellation", "lecture", "assignment"):
+                    ev.is_urgent = True
+                else:
+                    combined = f"{ev.title} {ev.notes}".strip()
+                    if ev.is_urgent or any(kw in combined for kw in urgent_keywords):
+                        ev.is_urgent = True
             elif ev.date <= in_5_days_str:
                 # Within next 3-5 days: upcoming exams, lectures, assignments, cancellations, and actionable announcements
                 if ev.event_type in ("exam", "cancellation", "lecture", "assignment"):
@@ -312,12 +325,17 @@ def list_events(limit: int = 100) -> List[StudyEvent]:
     def _sort_key(e: StudyEvent):
         rank = type_rank.get(e.event_type, 5)
         if e.date:
-            if e.date >= today_str:
+            is_done_today = False
+            if e.date == today_str:
+                cutoff = e.end_time or e.start_time
+                if cutoff and cutoff < now_time_str:
+                    is_done_today = True
+            if e.date >= today_str and not is_done_today:
                 # Bucket 0: upcoming urgent (0-5 days), Bucket 1: upcoming > 5 days
                 bucket = 0 if e.is_urgent else 1
                 return (bucket, e.date, rank, e.start_time or "99:99", -(e.id or 0))
             else:
-                # Bucket 3: past/expired events at the very bottom (most recent past first)
+                # Bucket 3: past/expired or already finished today at the bottom
                 inv_date = "".join(chr(255 - ord(c)) for c in e.date)
                 return (3, inv_date, rank, e.start_time or "99:99", -(e.id or 0))
         # Bucket 0 tail for undated urgent items, Bucket 2 for undated normal items
