@@ -32,6 +32,7 @@ import androidx.compose.material.icons.filled.AddAlert
 import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Event
 import androidx.compose.material.icons.filled.Forum
 import androidx.compose.material.icons.filled.Info
@@ -41,6 +42,7 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -1012,7 +1014,180 @@ private fun SettingsTab(state: StudyUiState, viewModel: StudyViewModel) {
             }
         }
 
-        // 2. Keys & Server Config Card
+        // 2. App Releases & In-App Updater Card
+        Card(
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+            shape = RoundedCornerShape(18.dp),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(
+                modifier = Modifier.padding(18.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Default.SystemUpdate, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        "إصدارات وتحديثات التطبيق",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+
+                val latestRelease = state.releases.firstOrNull()
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    TagPill(
+                        text = "المثبت: v${state.installedVersion}",
+                        container = MaterialTheme.colorScheme.primaryContainer,
+                        content = MaterialTheme.colorScheme.onPrimaryContainer
+                    )
+                    if (latestRelease != null) {
+                        TagPill(
+                            text = if (latestRelease.isNewer) {
+                                "متاح تحديث: ${latestRelease.tagName}"
+                            } else {
+                                "محدّث (${latestRelease.tagName}) ✓"
+                            },
+                            container = if (latestRelease.isNewer) Color(0xFFFEF3C7) else Color(0xFFDCFCE7),
+                            content = if (latestRelease.isNewer) Color(0xFF92400E) else Color(0xFF166534)
+                        )
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Button(
+                        onClick = { viewModel.checkAppReleases() },
+                        enabled = !state.checkingUpdates && state.downloadingTag == null,
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(if (state.checkingUpdates) "جاري الفحص..." else "فحص الإصدارات")
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            runCatching {
+                                val base = serverUrl.trim().trimEnd('/')
+                                val url = if (base.isNotBlank()) "$base/download/app-release.apk"
+                                else "https://github.com/Alssaedy50/study-alert-assistant/releases/latest"
+                                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                            }
+                        }
+                    ) {
+                        Text("السحابة")
+                    }
+                }
+
+                if (state.checkingUpdates) {
+                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                }
+
+                state.downloadingTag?.let { tag ->
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(
+                            text = "جاري تحميل $tag: ${state.downloadProgress}%",
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        LinearProgressIndicator(
+                            progress = { (state.downloadProgress / 100f).coerceIn(0f, 1f) },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                }
+
+                if (!state.downloadedApkPath.isNullOrBlank()) {
+                    Button(
+                        onClick = { viewModel.triggerPendingInstall() },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("تثبيت ${state.downloadedTag ?: "التحديث"} المحمّل الآن")
+                    }
+                }
+
+                state.updateCheckError?.let { err ->
+                    Text(
+                        text = err,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error
+                    )
+                }
+
+                state.releases.forEachIndexed { index, rel ->
+                    val sizeMb = if (rel.sizeBytes > 0) {
+                        String.format(java.util.Locale.US, "%.1f MB", rel.sizeBytes / (1024.0 * 1024.0))
+                    } else {
+                        "APK"
+                    }
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "${rel.tagName}${if (index == 0) " (الأحدث)" else ""}",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                    Text(
+                                        text = "${rel.publishedDate} • $sizeMb",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Button(
+                                        onClick = { viewModel.downloadAndInstallRelease(rel) },
+                                        enabled = state.downloadingTag == null
+                                    ) {
+                                        Text("تحميل")
+                                    }
+                                    OutlinedButton(
+                                        onClick = {
+                                            runCatching {
+                                                context.startActivity(
+                                                    Intent(Intent.ACTION_VIEW, Uri.parse(rel.downloadUrl))
+                                                )
+                                            }
+                                        }
+                                    ) {
+                                        Text("رابط")
+                                    }
+                                }
+                            }
+                            if (rel.notes.isNotBlank()) {
+                                Text(
+                                    text = rel.notes.take(160),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // 3. Keys & Server Config Card
         Card(
             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
             shape = RoundedCornerShape(18.dp),

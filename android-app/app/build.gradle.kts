@@ -11,8 +11,8 @@ android {
     applicationId = "com.studyalert.assistant"
     minSdk = 26
     targetSdk = 36
-    versionCode = 1
-    versionName = "1.0"
+    versionCode = (project.findProperty("VERSION_CODE") as String?)?.toIntOrNull() ?: 3
+    versionName = (project.findProperty("VERSION_NAME") as String?) ?: "1.0.3"
   }
 
   signingConfigs {

@@ -8,6 +8,8 @@ import com.studyalert.assistant.data.AuthStep
 import com.studyalert.assistant.data.SettingsStore
 import com.studyalert.assistant.data.StudyEvent
 import com.studyalert.assistant.data.TelegramChannel
+import com.studyalert.assistant.network.AppReleaseInfo
+import com.studyalert.assistant.network.AppUpdaterClient
 import com.studyalert.assistant.network.BackendApiClient
 import com.studyalert.assistant.network.GeminiDirectClient
 import com.studyalert.assistant.notifications.NotificationHelper
@@ -17,6 +19,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import java.io.File
 
 data class StudyUiState(
     val settings: AppSettings = AppSettings(),
@@ -27,18 +30,28 @@ data class StudyUiState(
     val statusMessage: String? = null,
     val errorMessage: String? = null,
     val pendingSharedText: String? = null,
-    val monitoredCount: Int = 0
+    val monitoredCount: Int = 0,
+    val installedVersion: String = "1.0.3",
+    val releases: List<AppReleaseInfo> = emptyList(),
+    val checkingUpdates: Boolean = false,
+    val updateCheckError: String? = null,
+    val downloadingTag: String? = null,
+    val downloadProgress: Int = 0,
+    val downloadedApkPath: String? = null,
+    val downloadedTag: String? = null
 )
 
 class StudyViewModel(application: Application) : AndroidViewModel(application) {
     private val store = SettingsStore(application)
     private val backendApi = BackendApiClient()
     private val geminiDirect = GeminiDirectClient()
+    private val updaterClient = AppUpdaterClient()
 
     private val _uiState = MutableStateFlow(
         StudyUiState(
             settings = store.loadSettings(),
-            events = store.loadCachedEvents()
+            events = store.loadCachedEvents(),
+            installedVersion = AppUpdaterClient.getInstalledVersion(application)
         )
     )
     val uiState: StateFlow<StudyUiState> = _uiState.asStateFlow()
@@ -396,6 +409,100 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
             }.onFailure { err ->
                 _uiState.update { it.copy(isLoading = false, errorMessage = err.message) }
             }
+        }
+    }
+
+    fun checkAppReleases() {
+        val current = _uiState.value.installedVersion
+        _uiState.update { it.copy(checkingUpdates = true, updateCheckError = null) }
+        viewModelScope.launch {
+            runCatching {
+                updaterClient.fetchReleases(current)
+            }.onSuccess { list ->
+                val latest = list.firstOrNull()
+                val msg = when {
+                    latest == null -> "لا توجد إصدارات منشورة حالياً على GitHub"
+                    latest.isNewer -> "يتوفر تحديث جديد (${latest.tagName})!"
+                    else -> "أنت تستخدم أحدث إصدار بالفعل (v$current)"
+                }
+                _uiState.update {
+                    it.copy(
+                        checkingUpdates = false,
+                        releases = list,
+                        statusMessage = msg
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        checkingUpdates = false,
+                        updateCheckError = err.message ?: "تعذر فحص الإصدارات"
+                    )
+                }
+            }
+        }
+    }
+
+    fun downloadAndInstallRelease(release: AppReleaseInfo) {
+        val app = getApplication<Application>()
+        _uiState.update {
+            it.copy(
+                downloadingTag = release.tagName,
+                downloadProgress = 0,
+                updateCheckError = null,
+                errorMessage = null
+            )
+        }
+        viewModelScope.launch {
+            val dest = File(File(app.cacheDir, "updates"), "StudyAlert-${release.tagName}.apk")
+            runCatching {
+                updaterClient.downloadApk(release.downloadUrl, dest) { pct ->
+                    _uiState.update { st -> st.copy(downloadProgress = pct) }
+                }
+            }.onSuccess { file ->
+                _uiState.update {
+                    it.copy(
+                        downloadingTag = null,
+                        downloadProgress = 100,
+                        downloadedApkPath = file.absolutePath,
+                        downloadedTag = release.tagName,
+                        statusMessage = "تم تحميل الإصدار ${release.tagName} بنجاح"
+                    )
+                }
+                if (AppUpdaterClient.canInstallPackages(app)) {
+                    AppUpdaterClient.launchInstaller(app, file)
+                } else {
+                    AppUpdaterClient.openInstallPermissionSettings(app)
+                    _uiState.update {
+                        it.copy(statusMessage = "فعّل إذن التثبيت من هذا المصدر ثم اضغط (تثبيت الملف المحمّل)")
+                    }
+                }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        downloadingTag = null,
+                        downloadProgress = 0,
+                        updateCheckError = err.message ?: "فشل تحميل حزمة APK"
+                    )
+                }
+            }
+        }
+    }
+
+    fun triggerPendingInstall() {
+        val app = getApplication<Application>()
+        val path = _uiState.value.downloadedApkPath ?: return
+        val file = File(path)
+        if (!file.exists()) {
+            _uiState.update { it.copy(downloadedApkPath = null, errorMessage = "ملف التحديث غير موجود، أعد التحميل") }
+            return
+        }
+        if (!AppUpdaterClient.canInstallPackages(app)) {
+            AppUpdaterClient.openInstallPermissionSettings(app)
+            return
+        }
+        if (!AppUpdaterClient.launchInstaller(app, file)) {
+            _uiState.update { it.copy(errorMessage = "تعذر فتح شاشة التثبيت") }
         }
     }
 }
