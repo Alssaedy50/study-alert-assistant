@@ -14,7 +14,12 @@ from models import (
     ChannelSelectionPayload,
     CodeVerifyPayload,
     ConfigPayload,
+    DoneTogglePayload,
+    ManualEventPayload,
     PhoneLoginPayload,
+    UpdateEventPayload,
+    cleanup_noise_events,
+    create_manual_event,
     delete_event,
     get_config,
     get_monitored_channel_ids,
@@ -23,6 +28,8 @@ from models import (
     save_event,
     save_monitored_channels,
     set_config,
+    update_event,
+    yemen_now,
 )
 from telegram_service import telegram_service
 
@@ -38,7 +45,7 @@ async def lifespan(app: FastAPI):
     await telegram_service.reset_client()
 
 
-app = FastAPI(title="StudyAlert API", version="2.0.0", lifespan=lifespan)
+app = FastAPI(title="StudyAlert API", version="2.2.0", lifespan=lifespan)
 
 app.add_middleware(
     CORSMiddleware,
@@ -85,6 +92,7 @@ async def health():
     monitored_count = len(get_monitored_channel_ids())
     return {
         "status": "ok",
+        "version": "2.2.0",
         "has_keys": has_ai and has_mtproto,
         "has_gemini": has_ai,
         "has_mtproto": has_mtproto,
@@ -166,6 +174,7 @@ async def analyze_text_direct(payload: AnalyzeTextPayload):
     if not (gemini_key or gr_key or or_key):
         raise HTTPException(status_code=400, detail="يرجى إدخال مفتاح ذكاء اصطناعي أولاً")
     try:
+        now_iso = yemen_now().isoformat(timespec="seconds")
         parsed_list = await asyncio.to_thread(
             analyze_message_with_gemini,
             gemini_key,
@@ -173,12 +182,15 @@ async def analyze_text_direct(payload: AnalyzeTextPayload):
             payload.channel_title.strip() or "تحليل مباشر",
             int(time.time() * 1000),
             payload.text,
-            None,
+            now_iso,
             None,
             None,
             None,
             gr_key,
             or_key,
+            None,
+            None,
+            "upload",
         )
         if not parsed_list:
             return {"extracted": False, "count": 0, "events": []}
@@ -205,6 +217,7 @@ async def analyze_file_direct(payload: AnalyzeFilePayload):
         except Exception:
             raise HTTPException(status_code=400, detail="صيغة الملف غير صالحة")
     try:
+        now_iso = yemen_now().isoformat(timespec="seconds")
         parsed_list = await asyncio.to_thread(
             analyze_message_with_gemini,
             gemini_key,
@@ -212,12 +225,15 @@ async def analyze_file_direct(payload: AnalyzeFilePayload):
             payload.channel_title.strip() or "ملف / صورة",
             int(time.time() * 1000),
             payload.text,
-            None,
+            now_iso,
             file_bytes,
             payload.mime_type,
             payload.file_name,
             gr_key,
             or_key,
+            None,
+            None,
+            "upload",
         )
         if not parsed_list:
             return {"extracted": False, "count": 0, "events": []}
@@ -232,10 +248,20 @@ async def analyze_file_direct(payload: AnalyzeFilePayload):
 
 _LAST_AUTO_SYNC = 0.0
 _LAST_MANUAL_SYNC = 0.0
+_AUTO_SYNC_TASK: asyncio.Task | None = None
+
+
+async def _run_background_auto_sync() -> None:
+    try:
+        g_key, gr_key, or_key = _ai_keys()
+        if (g_key or gr_key or or_key) and await telegram_service.is_authorized():
+            await telegram_service.sync_recent_messages(limit_per_channel=15, force=False)
+    except Exception as exc:
+        print(f"[Auto-Sync on Events Error] {exc}")
 
 
 @app.post("/api/sync")
-async def sync_messages(limit: int = 8, force: bool = False):
+async def sync_messages(limit: int = 20, force: bool = False):
     global _LAST_MANUAL_SYNC
     g_key, gr_key, or_key = _ai_keys()
     if not (g_key or gr_key or or_key):
@@ -244,7 +270,7 @@ async def sync_messages(limit: int = 8, force: bool = False):
         raise HTTPException(status_code=400, detail="يرجى تسجيل الدخول بحساب تليجرام أولاً")
 
     now = time.time()
-    if force and now - _LAST_MANUAL_SYNC < 30:
+    if force and now - _LAST_MANUAL_SYNC < 25:
         force = False
     _LAST_MANUAL_SYNC = now
 
@@ -258,24 +284,54 @@ async def sync_messages(limit: int = 8, force: bool = False):
 
 
 @app.get("/api/events")
-async def get_events(limit: int = 100):
-    global _LAST_AUTO_SYNC
+async def get_events(limit: int = 100, include_noise: bool = False):
+    global _LAST_AUTO_SYNC, _AUTO_SYNC_TASK
     now = time.time()
-    if now - _LAST_AUTO_SYNC > 300:
+    if now - _LAST_AUTO_SYNC > 300 and (_AUTO_SYNC_TASK is None or _AUTO_SYNC_TASK.done()):
         _LAST_AUTO_SYNC = now
-        try:
-            g_key, gr_key, or_key = _ai_keys()
-            if (g_key or gr_key or or_key) and await telegram_service.is_authorized():
-                await telegram_service.sync_recent_messages(limit_per_channel=8, force=False)
-        except Exception as exc:
-            print(f"[Auto-Sync on Events Error] {exc}")
-    return {"events": [e.model_dump() for e in list_events(limit=limit)]}
+        _AUTO_SYNC_TASK = asyncio.create_task(_run_background_auto_sync())
+    return {"events": [e.model_dump() for e in list_events(limit=limit, include_noise=include_noise)]}
+
+
+@app.post("/api/events")
+async def add_manual_event(payload: ManualEventPayload):
+    if not payload.title.strip():
+        raise HTTPException(status_code=400, detail="يرجى كتابة عنوان الموعد")
+    ev = create_manual_event(payload)
+    return {"status": "created", "event": ev.model_dump()}
+
+
+@app.put("/api/events/{event_id}")
+async def edit_event(event_id: int, payload: UpdateEventPayload):
+    updates = payload.model_dump(exclude_unset=True)
+    updated = update_event(event_id, updates)
+    if updated is None:
+        raise HTTPException(status_code=404, detail="الموعد غير موجود")
+    return {"status": "updated", "event": updated.model_dump()}
+
+
+@app.patch("/api/events/{event_id}/done")
+async def toggle_done(event_id: int, payload: DoneTogglePayload):
+    updated = update_event(event_id, {"is_done": payload.is_done})
+    if updated is None:
+        raise HTTPException(status_code=404, detail="الموعد غير موجود")
+    return {"status": "updated", "event": updated.model_dump()}
+
+
+@app.post("/api/events/cleanup-noise")
+async def cleanup_noise():
+    removed = cleanup_noise_events()
+    return {"status": "cleaned", "removed": removed}
 
 
 @app.delete("/api/events/{event_id}")
 async def remove_event(event_id: int):
     delete_event(event_id)
     return {"status": "deleted"}
+
+
+def _ics_escape(val: str) -> str:
+    return (val or "").replace("\\", "\\\\").replace("\n", "\\n").replace(",", "\\,").replace(";", "\\;")
 
 
 @app.get("/api/events/export.ics")
@@ -288,7 +344,7 @@ async def export_ics():
         "CALSCALE:GREGORIAN",
     ]
     for ev in events:
-        if not ev.date:
+        if not ev.date or ev.is_done:
             continue
         date_compact = ev.date.replace("-", "")
         start_compact = (ev.start_time or "08:00").replace(":", "") + "00"
@@ -299,9 +355,9 @@ async def export_ics():
                 f"UID:study-{ev.id}-{ev.message_id}@studyalert",
                 f"DTSTART:{date_compact}T{start_compact}",
                 f"DTEND:{date_compact}T{end_compact}",
-                f"SUMMARY:{ev.title} ({ev.course})",
-                f"LOCATION:{ev.location_or_link or ''}",
-                f"DESCRIPTION:{ev.notes}",
+                f"SUMMARY:{_ics_escape(f'{ev.title} ({ev.course})')}",
+                f"LOCATION:{_ics_escape(ev.location_or_link or '')}",
+                f"DESCRIPTION:{_ics_escape(ev.notes)}",
                 "END:VEVENT",
             ]
         )

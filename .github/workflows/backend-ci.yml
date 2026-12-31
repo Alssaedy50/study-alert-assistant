@@ -24,10 +24,11 @@ jobs:
         working-directory: backend
         run: |
           python -m pip install --upgrade pip
-          pip install -r requirements.txt pypdf
+          pip install -r requirements.txt
 
       - name: Syntax & App Sanity Check
         working-directory: backend
         run: |
           python -m py_compile *.py
           python -c "import main; assert main.app is not None; print('BACKEND_OK')"
+          python test_logic.py

@@ -41,7 +41,10 @@ data class StudyEvent(
     @SerialName("location_or_link") val locationOrLink: String? = null,
     val notes: String = "",
     @SerialName("raw_text") val rawText: String = "",
-    @SerialName("is_urgent") val isUrgent: Boolean = false
+    @SerialName("is_urgent") val isUrgent: Boolean = false,
+    @SerialName("is_done") val isDone: Boolean = false,
+    @SerialName("message_date") val messageDate: String? = null,
+    val source: String = "telegram"
 )
 
 @Serializable
@@ -59,6 +62,18 @@ data class EventsResponse(
 )
 
 @Serializable
+data class SingleEventResponse(
+    val status: String = "",
+    val event: StudyEvent
+)
+
+@Serializable
+data class CleanupResponse(
+    val status: String = "",
+    val removed: Int = 0
+)
+
+@Serializable
 data class ChannelsResponse(
     val channels: List<TelegramChannel> = emptyList()
 )
@@ -70,7 +85,8 @@ data class HealthResponse(
     @SerialName("has_gemini") val hasGemini: Boolean = false,
     @SerialName("has_mtproto") val hasMtproto: Boolean = false,
     @SerialName("telegram_authorized") val telegramAuthorized: Boolean = false,
-    @SerialName("monitored_count") val monitoredCount: Int = 0
+    @SerialName("monitored_count") val monitoredCount: Int = 0,
+    @SerialName("ai_model") val aiModel: String = ""
 )
 
 @Serializable
@@ -82,5 +98,8 @@ data class AuthResponse(
 @Serializable
 data class SyncResponse(
     val processed: Int = 0,
-    val extracted: Int = 0
+    val extracted: Int = 0,
+    @SerialName("skipped_noise_media") val skippedNoiseMedia: Int = 0,
+    val errors: Int = 0,
+    @SerialName("last_error") val lastError: String? = null
 )

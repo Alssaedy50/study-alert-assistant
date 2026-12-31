@@ -13,7 +13,14 @@ from google import genai
 from google.genai import types
 from pydantic import BaseModel, Field
 
-from models import StudyEvent, set_config
+from models import (
+    StudyEvent,
+    clean_course,
+    clean_optional_text,
+    is_likely_noise_text,
+    set_config,
+    yemen_now,
+)
 
 _ARABIC_WEEKDAYS = {
     0: "الإثنين",
@@ -36,9 +43,10 @@ def _to_ascii_digits(val: str) -> str:
 
 
 def _normalize_date(raw: Optional[str]) -> Optional[str]:
-    if not raw:
+    cleaned_opt = clean_optional_text(raw)
+    if not cleaned_opt:
         return None
-    cleaned = _to_ascii_digits(str(raw).strip()).replace("/", "-")
+    cleaned = _to_ascii_digits(cleaned_opt).replace("/", "-")
     m = re.search(r"(\d{4})-(\d{1,2})-(\d{1,2})", cleaned)
     if not m:
         return None
@@ -50,9 +58,10 @@ def _normalize_date(raw: Optional[str]) -> Optional[str]:
 
 
 def _normalize_time(raw: Optional[str]) -> Optional[str]:
-    if not raw:
+    cleaned_opt = clean_optional_text(raw)
+    if not cleaned_opt:
         return None
-    cleaned = _to_ascii_digits(str(raw).strip()).lower()
+    cleaned = _to_ascii_digits(cleaned_opt).lower()
     is_pm = any(tok in cleaned for tok in ("pm", "p.m", "مساء", "م"))
     is_am = any(tok in cleaned for tok in ("am", "a.m", "صباح", "ص"))
     m = re.search(r"(\d{1,2}):(\d{2})", cleaned)
@@ -74,6 +83,24 @@ def _normalize_time(raw: Optional[str]) -> Optional[str]:
     return None
 
 
+def _parse_ref_yemen(ref_date_iso: Optional[str]) -> datetime:
+    if ref_date_iso:
+        s = str(ref_date_iso).strip()
+        try:
+            if s.endswith("Z"):
+                s = s[:-1] + "+00:00"
+            dt = datetime.fromisoformat(s)
+            if dt.tzinfo is None:
+                return dt
+            return dt.astimezone(timezone(timedelta(hours=3)))
+        except Exception:
+            try:
+                return datetime.strptime(s[:16], "%Y-%m-%d %H:%M")
+            except Exception:
+                pass
+    return yemen_now()
+
+
 class ExtractedStudyItem(BaseModel):
     event_type: str = Field(
         default="announcement",
@@ -91,11 +118,11 @@ class ExtractedStudyItem(BaseModel):
 
 class ExtractedStudyBundle(BaseModel):
     is_study_related: bool = Field(
-        description="True if the message, image, or document contains lectures, exams, assignments, schedules, or academic announcements."
+        description="True ONLY if the message, image, or document contains actionable lectures, exams, assignments, schedules, cancellations, or urgent academic notices."
     )
     items: List[ExtractedStudyItem] = Field(
         default_factory=list,
-        description="All extracted events/lectures/exams (can be multiple when analyzing a timetable image or PDF).",
+        description="All extracted actionable events/lectures/exams (can be multiple when analyzing a timetable image or PDF).",
     )
 
 
@@ -137,37 +164,58 @@ def _extract_docx_text(file_bytes: Optional[bytes]) -> str:
         return ""
 
 
-def _build_prompt(channel_title: str, ref_date: str, text: str, file_name: Optional[str]) -> str:
-    now_yemen = datetime.now(timezone.utc) + timedelta(hours=3)
+def _build_prompt(
+    channel_title: str,
+    ref_date: str,
+    text: str,
+    file_name: Optional[str],
+    reply_context: Optional[str] = None,
+    recent_context: Optional[str] = None,
+) -> str:
+    now_yemen = yemen_now()
     today_yemen = now_yemen.strftime("%Y-%m-%d")
     in_5_days_yemen = (now_yemen + timedelta(days=5)).strftime("%Y-%m-%d")
-    week_map = " | ".join(
-        f"{_ARABIC_WEEKDAYS[(now_yemen + timedelta(days=i)).weekday()]} {(now_yemen + timedelta(days=i)).strftime('%Y-%m-%d')}"
+
+    # Compute the 7-day calendar relative to the MESSAGE SEND DATE (fixes old messages saying "غداً"!)
+    msg_dt = _parse_ref_yemen(ref_date)
+    msg_week_map = " | ".join(
+        f"{_ARABIC_WEEKDAYS[(msg_dt + timedelta(days=i)).weekday()]} {(msg_dt + timedelta(days=i)).strftime('%Y-%m-%d')}"
         for i in range(7)
     )
+    msg_day_str = msg_dt.strftime("%Y-%m-%d")
+    msg_weekday = _ARABIC_WEEKDAYS[msg_dt.weekday()]
+
     prompt = (
-        f"أنت مساعد أكاديمي فائق الدقة. مهمتك تحليل المحتوى الوارد من قناة تليجرام الدراسية '{channel_title}' واستخراج المواعيد والمهام بدقة تامة دون تخمين أو اختلاق.\n"
+        f"أنت مساعد أكاديمي فائق الدقة. مهمتك استخراج المواعيد والمهام **القابلة للتنفيذ فقط** من قناة تليجرام الدراسية '{channel_title}' دون تخمين أو اختلاق.\n"
         f"الوقت الحالي (بتوقيت اليمن UTC+3): {now_yemen.strftime('%Y-%m-%d %H:%M')} ({_ARABIC_WEEKDAYS[now_yemen.weekday()]})\n"
-        f"مرجع أيام الأسبوع السبعة القادمة: {week_map}\n"
-        f"نطاق الأولوية العاجلة القريب (3 إلى 5 أيام): من {today_yemen} إلى {in_5_days_yemen}\n"
-        f"تاريخ ووقت إرسال الرسالة المرجعي: {ref_date}\n\n"
-        "قواعد الاستخراج الدقيقة للصور والملفات (جداول، إعلانات، سبورات، PDF، Word):\n"
-        "1) اقرأ جميع الخلايا والصفوف والأعمدة في الجداول المرفقة بعناية؛ أدرج كل اختبار أو محاضرة أو تكليف كعنصر مستقل في items.\n"
-        "2) استخرج دائماً: اسم المادة (course)، عنوان واضح مختصر، التاريخ بصيغة YYYY-MM-DD، وقت البداية والنهاية بصيغة 24 ساعة HH:MM، رقم القاعة/المعمل/الرابط، وأي شروط مهمة (مثل: إحضار البطاقة الجامعية، الحضور قبل 15 دقيقة، المحاضرات المقررة بالاختبار) داخل notes.\n"
-        "3) إذا ذُكر يوم أسبوع فقط في جدول أسبوعي أو رسالة حديثة (مثل غداً، يوم الأربعاء) فطابقه مع مرجع أيام الأسبوع أعلاه بناءً على تاريخ إرسال الرسالة.\n"
-        "4) تصنيف النوع event_type: exam (امتحان/كويز/نهائي/نصفي/عملي)، cancellation (تأجيل/إلغاء/نقل موعد/تغيير قاعة)، assignment (تكليف/بحث/مشروع/تسليم)، lecture (محاضرة/سكشن/لاب)، announcement (توجيه أو مهمة هامة).\n"
-        f"5) الأولوية (is_urgent): اجعلها true فقط إذا كان التاريخ بين {today_yemen} و {in_5_days_yemen} أو كانت مهمة/تغيير قاعة عاجل؛ واجعلها false تماماً لأي موعد قديم قبل {today_yemen} أو بعد {in_5_days_yemen}.\n"
-        "6) إذا كان المحتوى دردشة عادية لا تحتوي مواعيد أو مهام دراسية فاجعل is_study_related = false و items = [].\n\n"
-        "أعد JSON فقط يطابق هذا الشكل: "
+        f"تاريخ إرسال هذه الرسالة المرجعي: {msg_day_str} ({msg_weekday}) الساعة {msg_dt.strftime('%H:%M')}\n"
+        f"جدول الأيام السبعة انطلاقاً من تاريخ إرسال الرسالة: {msg_week_map}\n"
+        f"نطاق الأولوية العاجلة (اليوم وخلال 5 أيام قادمة): من {today_yemen} إلى {in_5_days_yemen}\n\n"
+        "قواعد الاستخراج والتصفية الصارمة:\n"
+        "1) تجاهل تماماً (اجعل is_study_related = false و items = []) كل ما ليس موعداً أو مهمة تنفيذية، مثل:\n"
+        "   - تفريغات المحاضرات، الملخصات، دمج التفريغات، الملازم، المذكرات، الشروحات، ملفات السلايدات/الصور التعليمية للمذاكرة، التسجيلات الصوتية.\n"
+        "   - القوائم الإدارية بدون موعد تسليم أو اختبار قادم (مثل قوائم الأسماء أو المطرودين أو التهاني أو الدردشة).\n"
+        "2) اقرأ جميع الخلايا والصفوف والأعمدة في صور الجداول أو ملفات PDF؛ وأدرج كل اختبار أو محاضرة أو تكليف كعنصر مستقل في items.\n"
+        "3) استخدم (الرسالة التي تم الرد عليها) و(الرسائل السابقة في القناة) لاستكمال **اسم المادة** و**التاريخ** و**القاعة** إذا كانت الرسالة الحالية مختصرة مثل «الاختبار الساعة 10:00 قاعة 18».\n"
+        f"4) تفسير الكلمات النسبية (اليوم، غداً، بعد غد، يوم الخميس...) يجب أن يتم **بناءً على تاريخ إرسال الرسالة ({msg_day_str} - {msg_weekday})** باستخدام جدول الأيام أعلاه.\n"
+        "   - إذا ذكرت الرسالة وقتاً لاختبار أو محاضرة بدون أي تاريخ لا فيها ولا في السياق، فاستنتج أنها في أقرب يوم مناسب انطلاقاً من تاريخ إرسال الرسالة (نفس اليوم إذا أُرسلت صباحاً قبل الوقت، أو اليوم التالي إذا أُرسلت مساءً).\n"
+        "5) لا تكتب أبداً كلمة \"null\" أو \"غير محدد\" كنص؛ استخدم قيمة JSON الحقيقية null للحقل المجهول، واستخدم \"عام\" فقط إذا تعذّر معرفة المادة حتى من السياق.\n"
+        "6) تصنيف النوع event_type: exam (امتحان/كويز/نهائي/نصفي/عملي)، cancellation (تأجيل/إلغاء/نقل موعد/تغيير قاعة/لا يوجد دوام)، assignment (تكليف/بحث/مشروع/تسليم)، lecture (محاضرة مجدولة/سكشن/لاب)، announcement (تنبيه أكاديمي عاجل يتطلب إجراء من الطالب).\n"
+        f"7) الأولوية (is_urgent): true فقط إذا كان التاريخ بين {today_yemen} و {in_5_days_yemen} أو تأجيل/اختبار حديث؛ و false لأي موعد قبل {today_yemen} أو بعد {in_5_days_yemen}.\n\n"
+        "أعد JSON فقط يطابق هذا الشكل:\n"
         '{"is_study_related": bool, "items": [{"event_type": "lecture|exam|assignment|cancellation|announcement", '
-        '"course": "اسم المادة", "title": "عنوان مختصر", "date": "YYYY-MM-DD|null", '
-        '"start_time": "HH:MM|null", "end_time": "HH:MM|null", "location_or_link": "المكان|null", '
-        '"notes": "ملخص دقيق", "is_urgent": bool}]}\n'
+        '"course": "اسم المادة", "title": "عنوان مختصر واضح", "date": "YYYY-MM-DD|null", '
+        '"start_time": "HH:MM|null", "end_time": "HH:MM|null", "location_or_link": "القاعة أو الرابط|null", '
+        '"notes": "ملخص دقيق ومختصر للشروط", "is_urgent": bool}]}\n'
     )
     if file_name:
-        prompt += f"اسم الملف المرفق: {file_name}\n"
+        prompt += f"\nاسم الملف المرفق: {file_name}\n"
+    if reply_context and reply_context.strip():
+        prompt += f"\n[سياق — الرسالة التي تم الرد عليها]:\n{reply_context.strip()[:1200]}\n"
+    if recent_context and recent_context.strip():
+        prompt += f"\n[سياق — رسائل سابقة حديثة في نفس القناة للاستعانة بها فقط ولا تستخرج منها أحداثاً مكررة]:\n{recent_context.strip()[:1500]}\n"
     if text and text.strip():
-        prompt += f"\nنص الرسالة / المستند:\n{text}"
+        prompt += f"\n[الرسالة الحالية المطلوب تحليلها]:\n{text.strip()}"
     return prompt
 
 
@@ -288,7 +336,7 @@ def _call_gemini(
                 last_err = inter_exc
                 continue
 
-            # Attempt 2: generate_content fallback for the same model (e.g. if ultra_high or field differs)
+            # Attempt 2: generate_content fallback for the same model
             try:
                 contents: list = [prompt]
                 if file_bytes is not None and mime_type is not None:
@@ -374,13 +422,16 @@ def analyze_message_with_gemini(
     file_name: Optional[str] = None,
     groq_api_key: Optional[str] = None,
     openrouter_api_key: Optional[str] = None,
+    reply_context: Optional[str] = None,
+    recent_context: Optional[str] = None,
+    source: str = "telegram",
 ) -> List[StudyEvent]:
     has_text = bool(text and text.strip())
     has_media = bool(file_bytes and mime_type)
     if not has_text and not has_media:
         return []
 
-    ref_date = message_date_iso or datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M")
+    ref_date = message_date_iso or yemen_now().isoformat(timespec="seconds")
     is_image = bool(mime_type and mime_type.startswith("image/"))
     is_pdf = mime_type == "application/pdf"
     is_docx = bool(
@@ -391,24 +442,28 @@ def analyze_message_with_gemini(
         )
     )
 
-    # Extract text from Word (.docx) or plain-text files directly so ALL models can read them
     doc_text = ""
     if is_docx and file_bytes:
         doc_text = _extract_docx_text(file_bytes)
     elif mime_type and mime_type.startswith("text/") and file_bytes:
         doc_text = file_bytes.decode("utf-8", errors="ignore")[:22000]
 
-    # Pre-extract PDF text as supplementary context (for scanned PDFs Gemini reads visuals + native text)
     pdf_text = _extract_pdf_text(file_bytes) if is_pdf else ""
 
     gemini_text = text
     if doc_text.strip():
         gemini_text = f"{text}\n\n[محتوى المستند]:\n{doc_text}".strip()
     elif pdf_text.strip():
-        # Pass PDF text alongside the native PDF bytes for maximum Arabic accuracy
         gemini_text = f"{text}\n\n[نص مستخرج من PDF للمساعدة]:\n{pdf_text[:8000]}".strip()
 
-    prompt = _build_prompt(channel_title, ref_date, gemini_text, file_name)
+    prompt = _build_prompt(
+        channel_title=channel_title,
+        ref_date=ref_date,
+        text=gemini_text,
+        file_name=file_name,
+        reply_context=reply_context,
+        recent_context=recent_context,
+    )
     gemini_bytes = file_bytes if (is_image or is_pdf) else None
     gemini_mime = mime_type if (is_image or is_pdf) else None
 
@@ -428,9 +483,16 @@ def analyze_message_with_gemini(
     if is_pdf and pdf_text.strip():
         fallback_text = f"{text}\n\n[محتوى ملف PDF المستخرج]:\n{pdf_text}".strip()
     fallback_has_text = bool(fallback_text.strip())
-    fallback_prompt = _build_prompt(channel_title, ref_date, fallback_text, file_name)
+    fallback_prompt = _build_prompt(
+        channel_title=channel_title,
+        ref_date=ref_date,
+        text=fallback_text,
+        file_name=file_name,
+        reply_context=reply_context,
+        recent_context=recent_context,
+    )
 
-    # Fallback 1: Groq strongest verified models (Qwen 3.8 27B Vision & OpenAI GPT-OSS 120B)
+    # Fallback 1: Groq
     if bundle is None and groq_api_key and groq_api_key.strip() and (fallback_has_text or is_image):
         groq_models = (
             ("qwen/qwen3.8-27b", "meta-llama/llama-4-scout-17b-16e-instruct")
@@ -451,7 +513,7 @@ def analyze_message_with_gemini(
         except Exception as exc:
             errors.append(str(exc))
 
-    # Fallback 2: OpenRouter strongest free multimodal & reasoning models
+    # Fallback 2: OpenRouter
     if bundle is None and openrouter_api_key and openrouter_api_key.strip() and (fallback_has_text or is_image):
         or_models = (
             (
@@ -499,30 +561,42 @@ def analyze_message_with_gemini(
         return []
 
     raw_summary = text.strip() if has_text else f"[مرفق: {file_name or mime_type}]"
+    now_iso = yemen_now().isoformat(timespec="seconds")
     events: List[StudyEvent] = []
     for idx, item in enumerate(bundle.items):
+        ev_type = (item.event_type or "announcement").strip().lower()
+        if ev_type not in ("lecture", "exam", "assignment", "cancellation", "announcement"):
+            ev_type = "announcement"
+        clean_title = (item.title or "إشعار دراسي").strip()
+
+        # Hard post-filter to stop study transcripts/handouts from polluting schedules
+        if source == "telegram" and is_likely_noise_text(clean_title, raw_summary, ev_type):
+            continue
+
         unique_msg_id = message_id * 100 + idx if len(bundle.items) > 1 else message_id
         norm_date = _normalize_date(item.date)
         norm_start = _normalize_time(item.start_time)
         norm_end = _normalize_time(item.end_time)
-        ev_type = (item.event_type or "announcement").strip().lower()
-        if ev_type not in ("lecture", "exam", "assignment", "cancellation", "announcement"):
-            ev_type = "announcement"
+
         events.append(
             StudyEvent(
                 channel_id=channel_id,
                 channel_title=channel_title,
                 message_id=unique_msg_id,
                 event_type=ev_type,
-                course=item.course or "عام",
-                title=item.title or "إشعار دراسي",
+                course=clean_course(item.course),
+                title=clean_title,
                 date=norm_date,
                 start_time=norm_start,
                 end_time=norm_end,
-                location_or_link=item.location_or_link,
-                notes=item.notes,
+                location_or_link=clean_optional_text(item.location_or_link),
+                notes=(item.notes or "").strip(),
                 raw_text=raw_summary,
                 is_urgent=item.is_urgent,
+                is_done=False,
+                message_date=ref_date,
+                source=source,
+                created_at=now_iso,
             )
         )
     return events

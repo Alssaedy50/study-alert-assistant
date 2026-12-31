@@ -1,8 +1,10 @@
 package com.studyalert.assistant.notifications
 
 import android.content.Context
+import androidx.work.Constraints
 import androidx.work.CoroutineWorker
 import androidx.work.ExistingPeriodicWorkPolicy
+import androidx.work.NetworkType
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
@@ -24,8 +26,9 @@ class SyncWorker(
         return runCatching {
             val api = BackendApiClient()
             val events = api.getEvents(settings.serverUrl)
-            val previousFingerprints = store.loadCachedEvents()
-                .map { "${it.channelId}_${it.messageId}_${it.date}_${it.startTime}" }
+            // Deduplicate notifications by stable channel+message ID so edits don't re-spam alerts
+            val previousKeys = store.loadCachedEvents()
+                .map { "${it.channelId}_${it.messageId}" }
                 .toSet()
             store.saveCachedEvents(events)
 
@@ -34,9 +37,10 @@ class SyncWorker(
             if (settings.notificationsEnabled) {
                 val today = LocalDate.now().toString()
                 events.forEach { event ->
-                    val fp = "${event.channelId}_${event.messageId}_${event.date}_${event.startTime}"
+                    if (event.isDone) return@forEach
+                    val key = "${event.channelId}_${event.messageId}"
                     val isUpcoming = event.date == null || event.date >= today
-                    if (fp !in previousFingerprints && event.isUrgent && isUpcoming) {
+                    if (key !in previousKeys && event.isUrgent && isUpcoming) {
                         val dayTag = NotificationHelper.dayCountdownLabel(event.date)
                         val daySuffix = if (dayTag.isNotBlank()) " ($dayTag)" else ""
                         val prefix = if (event.eventType == "exam") "📝 اختبار$daySuffix" else "🚨 عاجل$daySuffix"
@@ -61,7 +65,12 @@ class SyncWorker(
 
         fun schedulePeriodicSync(context: Context) {
             runCatching {
-                val request = PeriodicWorkRequestBuilder<SyncWorker>(15, TimeUnit.MINUTES).build()
+                val constraints = Constraints.Builder()
+                    .setRequiredNetworkType(NetworkType.CONNECTED)
+                    .build()
+                val request = PeriodicWorkRequestBuilder<SyncWorker>(15, TimeUnit.MINUTES)
+                    .setConstraints(constraints)
+                    .build()
                 WorkManager.getInstance(context).enqueueUniquePeriodicWork(
                     WORK_NAME,
                     ExistingPeriodicWorkPolicy.KEEP,

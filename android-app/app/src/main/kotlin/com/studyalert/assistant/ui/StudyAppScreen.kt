@@ -28,17 +28,26 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AddAlert
+import androidx.compose.material.icons.filled.Article
+import androidx.compose.material.icons.filled.BatteryChargingFull
 import androidx.compose.material.icons.filled.CalendarMonth
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.CleaningServices
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Event
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Forum
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Restore
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Settings
@@ -52,6 +61,7 @@ import androidx.compose.material3.Checkbox
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FloatingActionButton
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -63,6 +73,8 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
+import androidx.compose.material3.Tab
+import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -97,7 +109,9 @@ import java.time.temporal.ChronoUnit
 fun StudyAppScreen(viewModel: StudyViewModel) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     var selectedTab by remember { mutableIntStateOf(0) }
-    var showAnalyzeDialog by remember { mutableStateOf(false) }
+    var showAddDialog by remember { mutableStateOf(false) }
+    var editingEvent by remember { mutableStateOf<StudyEvent?>(null) }
+    var inspectingEvent by remember { mutableStateOf<StudyEvent?>(null) }
 
     CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
         Scaffold(
@@ -154,11 +168,11 @@ fun StudyAppScreen(viewModel: StudyViewModel) {
             floatingActionButton = {
                 if (selectedTab == 0) {
                     FloatingActionButton(
-                        onClick = { showAnalyzeDialog = true },
+                        onClick = { showAddDialog = true },
                         containerColor = MaterialTheme.colorScheme.primary,
                         contentColor = MaterialTheme.colorScheme.onPrimary
                     ) {
-                        Icon(Icons.Default.AddAlert, contentDescription = "تحليل ملف أو رسالة")
+                        Icon(Icons.Default.Add, contentDescription = "إضافة موعد أو تحليل")
                     }
                 }
             },
@@ -214,6 +228,9 @@ fun StudyAppScreen(viewModel: StudyViewModel) {
                     0 -> ScheduleTab(
                         events = state.events,
                         onSync = { viewModel.syncNow() },
+                        onToggleDone = { viewModel.toggleEventDone(it) },
+                        onEdit = { editingEvent = it },
+                        onViewOriginal = { inspectingEvent = it },
                         onDelete = { viewModel.deleteEvent(it) },
                         onOpenSettings = { selectedTab = 2 }
                     )
@@ -227,16 +244,43 @@ fun StudyAppScreen(viewModel: StudyViewModel) {
             }
         }
 
-        if (showAnalyzeDialog || state.pendingSharedText != null) {
-            DirectAnalyzeDialog(
+        if (showAddDialog || state.pendingSharedText != null) {
+            AddOrAnalyzeDialog(
                 initialMessage = state.pendingSharedText.orEmpty(),
+                defaultToAiTab = state.pendingSharedText != null,
                 onDismiss = {
-                    showAnalyzeDialog = false
+                    showAddDialog = false
                     viewModel.clearPendingSharedText()
                 },
+                onCreateManual = { manualEvent ->
+                    showAddDialog = false
+                    viewModel.createManualEvent(manualEvent)
+                },
                 onAnalyze = { ch, msg, bytes, mime ->
-                    showAnalyzeDialog = false
+                    showAddDialog = false
                     viewModel.analyzeMultimodalContent(ch, msg, bytes, mime)
+                }
+            )
+        }
+
+        editingEvent?.let { ev ->
+            EventEditorDialog(
+                event = ev,
+                onDismiss = { editingEvent = null },
+                onSave = { updated ->
+                    editingEvent = null
+                    viewModel.updateEvent(updated)
+                }
+            )
+        }
+
+        inspectingEvent?.let { ev ->
+            OriginalMessageDialog(
+                event = ev,
+                onDismiss = { inspectingEvent = null },
+                onEdit = {
+                    inspectingEvent = null
+                    editingEvent = ev
                 }
             )
         }
@@ -277,21 +321,47 @@ private fun BannerCard(text: String, isError: Boolean, onDismiss: () -> Unit) {
 private fun ScheduleTab(
     events: List<StudyEvent>,
     onSync: () -> Unit,
+    onToggleDone: (StudyEvent) -> Unit,
+    onEdit: (StudyEvent) -> Unit,
+    onViewOriginal: (StudyEvent) -> Unit,
     onDelete: (StudyEvent) -> Unit,
     onOpenSettings: () -> Unit
 ) {
-    var selectedFilter by remember { mutableStateOf("all") }
+    var selectedFilter by remember { mutableStateOf("upcoming") }
+    var showArchive by remember { mutableStateOf(false) }
 
-    val urgentEvents = remember(events) { events.filter { it.isUrgent } }
-    val otherEvents = remember(events) { events.filterNot { it.isUrgent } }
+    val todayStr = remember { LocalDate.now().toString() }
 
-    val filtered = remember(events, selectedFilter) {
+    val activeEvents = remember(events, todayStr) {
         events.filter { ev ->
-            when (selectedFilter) {
-                "urgent" -> ev.isUrgent
-                "all" -> true
-                else -> ev.eventType == selectedFilter
-            }
+            !ev.isDone && (ev.date.isNullOrBlank() || ev.date >= todayStr)
+        }
+    }
+    val archiveEvents = remember(events, todayStr) {
+        events.filter { ev ->
+            ev.isDone || (!ev.date.isNullOrBlank() && ev.date < todayStr)
+        }
+    }
+
+    val todayEvents = remember(activeEvents, todayStr) {
+        activeEvents.filter { it.date == todayStr }
+    }
+    val urgentEvents = remember(activeEvents) {
+        activeEvents.filter { it.isUrgent }
+    }
+    val upcomingRegularEvents = remember(activeEvents) {
+        activeEvents.filter { !it.isUrgent && !it.date.isNullOrBlank() }
+    }
+    val undatedEvents = remember(activeEvents) {
+        activeEvents.filter { !it.isUrgent && it.date.isNullOrBlank() }
+    }
+
+    val filteredList = remember(events, activeEvents, selectedFilter, todayStr) {
+        when (selectedFilter) {
+            "upcoming" -> activeEvents
+            "today" -> todayEvents
+            "urgent" -> urgentEvents
+            else -> activeEvents.filter { it.eventType == selectedFilter }
         }
     }
 
@@ -300,20 +370,27 @@ private fun ScheduleTab(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 16.dp, vertical = 10.dp),
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             SummaryStatCard(
-                label = "إجمالي المواعيد",
-                value = events.size.toString(),
-                accent = MaterialTheme.colorScheme.primary,
-                onClick = { selectedFilter = "all" },
+                label = "اليوم",
+                value = todayEvents.size.toString(),
+                accent = Color(0xFF16A34A),
+                onClick = { selectedFilter = "today" },
                 modifier = Modifier.weight(1f)
             )
             SummaryStatCard(
-                label = "عاجل (٣–٥ أيام)",
+                label = "عاجل (٥ أيام)",
                 value = urgentEvents.size.toString(),
                 accent = MaterialTheme.colorScheme.error,
                 onClick = { selectedFilter = "urgent" },
+                modifier = Modifier.weight(1f)
+            )
+            SummaryStatCard(
+                label = "كل القادم",
+                value = activeEvents.size.toString(),
+                accent = MaterialTheme.colorScheme.primary,
+                onClick = { selectedFilter = "upcoming" },
                 modifier = Modifier.weight(1f)
             )
         }
@@ -322,15 +399,17 @@ private fun ScheduleTab(
             modifier = Modifier
                 .fillMaxWidth()
                 .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp, vertical = 4.dp),
+                .padding(horizontal = 16.dp, vertical = 2.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             listOf(
-                "all" to "الكل",
-                "urgent" to "🚨 العاجل (٣–٥ أيام)",
-                "lecture" to "محاضرات",
+                "upcoming" to "القادم",
+                "today" to "اليوم",
+                "urgent" to "🚨 عاجل",
                 "exam" to "امتحانات",
-                "assignment" to "تكاليف"
+                "assignment" to "تكاليف",
+                "lecture" to "محاضرات",
+                "cancellation" to "تأجيلات"
             ).forEach { (key, label) ->
                 FilterChip(
                     selected = selectedFilter == key,
@@ -340,7 +419,7 @@ private fun ScheduleTab(
             }
         }
 
-        if (filtered.isEmpty()) {
+        if (filteredList.isEmpty() && archiveEvents.isEmpty()) {
             Column(
                 modifier = Modifier
                     .fillMaxSize()
@@ -362,7 +441,7 @@ private fun ScheduleTab(
                 )
                 Spacer(modifier = Modifier.height(6.dp))
                 Text(
-                    text = "تأكد من حفظ مفاتيحك في الإعدادات واختيار قنواتك في تبويب القنوات ثم اضغط مزامنة.",
+                    text = "اضغط مزامنة لجلب أحدث رسائل القنوات، أو اضغط زر (+) لإضافة موعد أو اختبار يدوياً.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -385,7 +464,7 @@ private fun ScheduleTab(
             ) {
                 item { Spacer(modifier = Modifier.height(4.dp)) }
 
-                if (selectedFilter == "all") {
+                if (selectedFilter == "upcoming") {
                     if (urgentEvents.isNotEmpty()) {
                         item(key = "urgent_header") {
                             Card(
@@ -402,7 +481,7 @@ private fun ScheduleTab(
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
                                         Text(
-                                            text = "🚨 القسم العاجل (خلال ٣–٥ أيام قادمة)",
+                                            text = "🚨 عاجل ومهم (اليوم وخلال ٥ أيام)",
                                             style = MaterialTheme.typography.titleSmall,
                                             fontWeight = FontWeight.Bold,
                                             color = MaterialTheme.colorScheme.error
@@ -415,7 +494,7 @@ private fun ScheduleTab(
                                     }
                                     Spacer(modifier = Modifier.height(4.dp))
                                     Text(
-                                        text = "جداول الاختبارات القريبة، المحاضرات القادمة، التأجيلات والمهام المهمة",
+                                        text = "الاختبارات القريبة، التأجيلات، والمهام ذات الأولوية",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
@@ -423,31 +502,151 @@ private fun ScheduleTab(
                             }
                         }
                         items(urgentEvents, key = { "u_${it.channelId}_${it.messageId}_${it.id}" }) { ev ->
-                            EventCard(ev, onDelete = { onDelete(ev) })
+                            EventCard(
+                                event = ev,
+                                onToggleDone = { onToggleDone(ev) },
+                                onEdit = { onEdit(ev) },
+                                onViewOriginal = { onViewOriginal(ev) },
+                                onDelete = { onDelete(ev) }
+                            )
                         }
                     }
 
-                    if (otherEvents.isNotEmpty()) {
+                    if (upcomingRegularEvents.isNotEmpty()) {
                         item(key = "rest_header") {
                             Text(
-                                text = "📅 باقي الجدول والمواعيد",
+                                text = "📅 باقي المواعيد القادمة (${upcomingRegularEvents.size})",
                                 style = MaterialTheme.typography.titleSmall,
                                 fontWeight = FontWeight.Bold,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.padding(top = 8.dp, bottom = 2.dp)
                             )
                         }
-                        items(otherEvents, key = { "o_${it.channelId}_${it.messageId}_${it.id}" }) { ev ->
-                            EventCard(ev, onDelete = { onDelete(ev) })
+                        items(upcomingRegularEvents, key = { "o_${it.channelId}_${it.messageId}_${it.id}" }) { ev ->
+                            EventCard(
+                                event = ev,
+                                onToggleDone = { onToggleDone(ev) },
+                                onEdit = { onEdit(ev) },
+                                onViewOriginal = { onViewOriginal(ev) },
+                                onDelete = { onDelete(ev) }
+                            )
+                        }
+                    }
+
+                    if (undatedEvents.isNotEmpty()) {
+                        item(key = "undated_header") {
+                            Text(
+                                text = "📌 تنبيهات بدون تاريخ محدد (${undatedEvents.size}) — اضغط تعديل لإضافة التاريخ",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(top = 8.dp, bottom = 2.dp)
+                            )
+                        }
+                        items(undatedEvents, key = { "nd_${it.channelId}_${it.messageId}_${it.id}" }) { ev ->
+                            EventCard(
+                                event = ev,
+                                onToggleDone = { onToggleDone(ev) },
+                                onEdit = { onEdit(ev) },
+                                onViewOriginal = { onViewOriginal(ev) },
+                                onDelete = { onDelete(ev) }
+                            )
+                        }
+                    }
+
+                    if (activeEvents.isEmpty()) {
+                        item(key = "all_caught_up") {
+                            Card(
+                                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                                shape = RoundedCornerShape(16.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(20.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally
+                                ) {
+                                    Text(
+                                        text = "لا توجد مهام قادمة عاجلة الآن 🎉",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                    Spacer(modifier = Modifier.height(6.dp))
+                                    Text(
+                                        text = "المواعيد القديمة محفوظة بالأسفل في قسم المنتهية والمنجزة.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
                         }
                     }
                 } else {
-                    items(filtered, key = { "f_${it.channelId}_${it.messageId}_${it.id}" }) { ev ->
-                        EventCard(ev, onDelete = { onDelete(ev) })
+                    if (filteredList.isEmpty()) {
+                        item(key = "empty_filter") {
+                            Text(
+                                text = "لا توجد عناصر قادمة ضمن هذا الفلتر حالياً.",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(vertical = 24.dp)
+                            )
+                        }
+                    } else {
+                        items(filteredList, key = { "f_${it.channelId}_${it.messageId}_${it.id}" }) { ev ->
+                            EventCard(
+                                event = ev,
+                                onToggleDone = { onToggleDone(ev) },
+                                onEdit = { onEdit(ev) },
+                                onViewOriginal = { onViewOriginal(ev) },
+                                onDelete = { onDelete(ev) }
+                            )
+                        }
                     }
                 }
 
-                item { Spacer(modifier = Modifier.height(84.dp)) }
+                // Collapsible archive for completed & expired items
+                if (archiveEvents.isNotEmpty() && selectedFilter == "upcoming") {
+                    item(key = "archive_toggle") {
+                        Surface(
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 8.dp)
+                                .clickable { showArchive = !showArchive }
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "🗂️ المنجزة والمنتهية (${archiveEvents.size})",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                Icon(
+                                    if (showArchive) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                                    contentDescription = if (showArchive) "إخفاء" else "عرض",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+                    if (showArchive) {
+                        items(archiveEvents, key = { "a_${it.channelId}_${it.messageId}_${it.id}" }) { ev ->
+                            EventCard(
+                                event = ev,
+                                onToggleDone = { onToggleDone(ev) },
+                                onEdit = { onEdit(ev) },
+                                onViewOriginal = { onViewOriginal(ev) },
+                                onDelete = { onDelete(ev) }
+                            )
+                        }
+                    }
+                }
+
+                item { Spacer(modifier = Modifier.height(88.dp)) }
             }
         }
     }
@@ -466,13 +665,13 @@ private fun SummaryStatCard(
         shape = RoundedCornerShape(16.dp),
         modifier = if (onClick != null) modifier.clickable { onClick() } else modifier
     ) {
-        Column(modifier = Modifier.padding(14.dp)) {
+        Column(modifier = Modifier.padding(12.dp)) {
             Text(
                 text = label,
-                style = MaterialTheme.typography.labelMedium,
+                style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
-            Spacer(modifier = Modifier.height(4.dp))
+            Spacer(modifier = Modifier.height(2.dp))
             Text(
                 text = value,
                 style = MaterialTheme.typography.headlineSmall,
@@ -484,13 +683,25 @@ private fun SummaryStatCard(
 }
 
 @Composable
-private fun EventCard(event: StudyEvent, onDelete: () -> Unit) {
+private fun EventCard(
+    event: StudyEvent,
+    onToggleDone: () -> Unit,
+    onEdit: () -> Unit,
+    onViewOriginal: () -> Unit,
+    onDelete: () -> Unit
+) {
     val todayDate = remember { LocalDate.now() }
     val today = remember { todayDate.toString() }
     val isPast = !event.date.isNullOrBlank() && event.date < today
-    val dayLabel = remember(event.date) {
+    val isInactive = isPast || event.isDone
+    val cleanCourse = remember(event.course) {
+        val c = event.course.trim()
+        if (c.isBlank() || c.equals("null", true) || c == "غير محدد") "عام" else c
+    }
+    val dayLabel = remember(event.date, event.isDone) {
+        if (event.isDone) return@remember "منجز ✓"
         val d = event.date
-        if (d.isNullOrBlank()) null
+        if (d.isNullOrBlank()) "بدون تاريخ"
         else {
             val diff = runCatching { ChronoUnit.DAYS.between(todayDate, LocalDate.parse(d)) }.getOrNull()
             when {
@@ -500,12 +711,13 @@ private fun EventCard(event: StudyEvent, onDelete: () -> Unit) {
                 diff == 1L -> "غداً"
                 diff == 2L -> "بعد يومين"
                 diff in 3L..5L -> "بعد $diff أيام"
-                else -> null
+                else -> d
             }
         }
     }
 
     val accent = when {
+        event.isDone -> Color(0xFF16A34A)
         isPast -> MaterialTheme.colorScheme.outline
         event.isUrgent -> MaterialTheme.colorScheme.error
         event.eventType == "exam" -> Color(0xFFF59E0B)
@@ -515,24 +727,24 @@ private fun EventCard(event: StudyEvent, onDelete: () -> Unit) {
 
     Card(
         colors = CardDefaults.cardColors(
-            containerColor = if (isPast) MaterialTheme.colorScheme.surface.copy(alpha = 0.72f)
+            containerColor = if (isInactive) MaterialTheme.colorScheme.surface.copy(alpha = 0.72f)
             else MaterialTheme.colorScheme.surface
         ),
         shape = RoundedCornerShape(18.dp),
-        elevation = CardDefaults.cardElevation(defaultElevation = if (isPast) 0.dp else 1.dp),
+        elevation = CardDefaults.cardElevation(defaultElevation = if (isInactive) 0.dp else 1.dp),
         modifier = Modifier.fillMaxWidth()
     ) {
-        Row(modifier = Modifier.fillMaxWidth()) {
+        Column(modifier = Modifier.fillMaxWidth()) {
             Box(
                 modifier = Modifier
-                    .width(5.dp)
-                    .height(140.dp)
+                    .fillMaxWidth()
+                    .height(4.dp)
                     .background(accent)
             )
             Column(
                 modifier = Modifier
-                    .weight(1f)
-                    .padding(14.dp)
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 12.dp)
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -545,26 +757,13 @@ private fun EventCard(event: StudyEvent, onDelete: () -> Unit) {
                         fontWeight = FontWeight.Bold,
                         modifier = Modifier.weight(1f)
                     )
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        if (event.isUrgent && !isPast) {
-                            Icon(
-                                Icons.Default.Warning,
-                                contentDescription = "عاجل",
-                                tint = MaterialTheme.colorScheme.error,
-                                modifier = Modifier.size(20.dp)
-                            )
-                        }
-                        IconButton(
-                            onClick = onDelete,
-                            modifier = Modifier.size(32.dp)
-                        ) {
-                            Icon(
-                                Icons.Default.DeleteOutline,
-                                contentDescription = "حذف",
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(18.dp)
-                            )
-                        }
+                    if (event.isUrgent && !isInactive) {
+                        Icon(
+                            Icons.Default.Warning,
+                            contentDescription = "عاجل",
+                            tint = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.size(20.dp)
+                        )
                     }
                 }
 
@@ -576,23 +775,44 @@ private fun EventCard(event: StudyEvent, onDelete: () -> Unit) {
                     if (dayLabel != null) {
                         TagPill(
                             text = dayLabel,
-                            container = when (dayLabel) {
-                                "اليوم" -> Color(0xFFDCFCE7)
-                                "غداً" -> MaterialTheme.colorScheme.primaryContainer
+                            container = when {
+                                event.isDone -> Color(0xFFDCFCE7)
+                                dayLabel == "اليوم" -> Color(0xFFDCFCE7)
+                                dayLabel == "بدون تاريخ" -> Color(0xFFFEF3C7)
+                                dayLabel == "غداً" -> MaterialTheme.colorScheme.primaryContainer
                                 else -> MaterialTheme.colorScheme.surfaceVariant
                             },
-                            content = when (dayLabel) {
-                                "اليوم" -> Color(0xFF166534)
-                                "غداً" -> MaterialTheme.colorScheme.onPrimaryContainer
+                            content = when {
+                                event.isDone -> Color(0xFF166534)
+                                dayLabel == "اليوم" -> Color(0xFF166534)
+                                dayLabel == "بدون تاريخ" -> Color(0xFF92400E)
+                                dayLabel == "غداً" -> MaterialTheme.colorScheme.onPrimaryContainer
                                 else -> MaterialTheme.colorScheme.onSurfaceVariant
                             }
                         )
                     }
-                    TagPill(text = event.course, container = MaterialTheme.colorScheme.primaryContainer, content = MaterialTheme.colorScheme.onPrimaryContainer)
-                    TagPill(text = translateType(event.eventType), container = MaterialTheme.colorScheme.surfaceVariant, content = MaterialTheme.colorScheme.onSurfaceVariant)
+                    if (cleanCourse != "عام") {
+                        TagPill(
+                            text = cleanCourse,
+                            container = MaterialTheme.colorScheme.primaryContainer,
+                            content = MaterialTheme.colorScheme.onPrimaryContainer
+                        )
+                    }
+                    TagPill(
+                        text = translateType(event.eventType),
+                        container = MaterialTheme.colorScheme.surfaceVariant,
+                        content = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    if (event.source == "manual") {
+                        TagPill(
+                            text = "يدوي",
+                            container = MaterialTheme.colorScheme.secondaryContainer,
+                            content = MaterialTheme.colorScheme.onSecondaryContainer
+                        )
+                    }
                 }
 
-                Spacer(modifier = Modifier.height(10.dp))
+                Spacer(modifier = Modifier.height(8.dp))
                 if (!event.date.isNullOrBlank() || !event.startTime.isNullOrBlank()) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
@@ -637,12 +857,54 @@ private fun EventCard(event: StudyEvent, onDelete: () -> Unit) {
                     )
                 }
 
-                Spacer(modifier = Modifier.height(8.dp))
+                Spacer(modifier = Modifier.height(6.dp))
+                val msgDateShort = event.messageDate?.take(10)
                 Text(
-                    text = "المصدر: ${event.channelTitle}",
+                    text = buildString {
+                        append("المصدر: ${event.channelTitle.ifBlank { "مباشر" }}")
+                        if (!msgDateShort.isNullOrBlank()) append(" • أُرسلت: $msgDateShort")
+                    },
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
+
+                Spacer(modifier = Modifier.height(6.dp))
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    TextButton(onClick = onToggleDone) {
+                        Icon(
+                            if (event.isDone) Icons.Default.Restore else Icons.Default.Check,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(if (event.isDone) "إرجاع" else "تم")
+                    }
+                    TextButton(onClick = onEdit) {
+                        Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("تعديل")
+                    }
+                    if (event.rawText.isNotBlank()) {
+                        TextButton(onClick = onViewOriginal) {
+                            Icon(Icons.Default.Article, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("الأصل")
+                        }
+                    }
+                    IconButton(onClick = onDelete, modifier = Modifier.size(36.dp)) {
+                        Icon(
+                            Icons.Default.DeleteOutline,
+                            contentDescription = "حذف",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
             }
         }
     }
@@ -871,6 +1133,7 @@ private fun SettingsTab(state: StudyUiState, viewModel: StudyViewModel) {
 
     var hasNotifPerm by remember { mutableStateOf(NotificationHelper.hasNotificationPermission(context)) }
     val hasExactAlarm = NotificationHelper.canScheduleExactAlarms(context)
+    val ignoringBattery = NotificationHelper.isIgnoringBatteryOptimizations(context)
     val notifLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
     ) { granted ->
@@ -914,9 +1177,14 @@ private fun SettingsTab(state: StudyUiState, viewModel: StudyViewModel) {
                         content = if (hasNotifPerm) Color(0xFF166534) else MaterialTheme.colorScheme.error
                     )
                     TagPill(
-                        text = if (hasExactAlarm) "المنبه الدقيق: مفعل ✓" else "المنبه الدقيق: اختياري",
-                        container = if (hasExactAlarm) Color(0xFFDCFCE7) else MaterialTheme.colorScheme.surfaceVariant,
-                        content = if (hasExactAlarm) Color(0xFF166534) else MaterialTheme.colorScheme.onSurfaceVariant
+                        text = if (hasExactAlarm) "المنبه الدقيق: مفعل ✓" else "المنبه الدقيق: معطل!",
+                        container = if (hasExactAlarm) Color(0xFFDCFCE7) else Color(0xFFFEF3C7),
+                        content = if (hasExactAlarm) Color(0xFF166534) else Color(0xFF92400E)
+                    )
+                    TagPill(
+                        text = if (ignoringBattery) "البطارية: مستثنى ✓" else "البطارية: قد يوقف التنبيهات!",
+                        container = if (ignoringBattery) Color(0xFFDCFCE7) else Color(0xFFFEF3C7),
+                        content = if (ignoringBattery) Color(0xFF166534) else Color(0xFF92400E)
                     )
                 }
 
@@ -941,6 +1209,16 @@ private fun SettingsTab(state: StudyUiState, viewModel: StudyViewModel) {
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Text("منح صلاحية المنبه الدقيق في النظام")
+                    }
+                }
+                if (!ignoringBattery) {
+                    OutlinedButton(
+                        onClick = { NotificationHelper.openBatteryOptimizationSettings(context) },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Icon(Icons.Default.BatteryChargingFull, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("استثناء التطبيق من توفير البطارية لضمان دقة المنبه")
                     }
                 }
 
@@ -1009,6 +1287,34 @@ private fun SettingsTab(state: StudyUiState, viewModel: StudyViewModel) {
                         modifier = Modifier.weight(1f)
                     ) {
                         Text("تجربة تنبيه")
+                    }
+                }
+
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                Text(
+                    "صيانة المزامنة وتنظيف الجدول:",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = { viewModel.syncNow(force = true, limit = 25) },
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("فحص عميق (25)")
+                    }
+                    OutlinedButton(
+                        onClick = { viewModel.cleanupNoise() },
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(Icons.Default.CleaningServices, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("تنظيف التفريغات")
                     }
                 }
             }
@@ -1323,12 +1629,28 @@ private fun SettingsTab(state: StudyUiState, viewModel: StudyViewModel) {
 }
 
 @Composable
-private fun DirectAnalyzeDialog(
+private fun AddOrAnalyzeDialog(
     initialMessage: String = "",
+    defaultToAiTab: Boolean = false,
     onDismiss: () -> Unit,
+    onCreateManual: (StudyEvent) -> Unit,
     onAnalyze: (String, String, ByteArray?, String?) -> Unit
 ) {
     val context = LocalContext.current
+    var activeTab by remember { mutableIntStateOf(if (defaultToAiTab) 1 else 0) }
+
+    // Manual form state
+    var mTitle by remember { mutableStateOf("") }
+    var mCourse by remember { mutableStateOf("") }
+    var mType by remember { mutableStateOf("exam") }
+    var mDate by remember { mutableStateOf(LocalDate.now().plusDays(1).toString()) }
+    var mStart by remember { mutableStateOf("09:00") }
+    var mEnd by remember { mutableStateOf("") }
+    var mLocation by remember { mutableStateOf("") }
+    var mNotes by remember { mutableStateOf("") }
+    var mUrgent by remember { mutableStateOf(true) }
+
+    // AI analyze state
     var channelName by remember { mutableStateOf("جدول الدراسة") }
     var messageText by remember(initialMessage) { mutableStateOf(initialMessage) }
     var selectedBytes by remember { mutableStateOf<ByteArray?>(null) }
@@ -1353,49 +1675,327 @@ private fun DirectAnalyzeDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("تحليل رسالة أو صورة أو PDF/Word") },
-        text = {
+        title = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedTextField(
-                    value = channelName,
-                    onValueChange = { channelName = it },
-                    label = { Text("اسم القناة / المادة") },
-                    modifier = Modifier.fillMaxWidth()
-                )
-                OutlinedButton(
-                    onClick = {
-                        filePicker.launch(
-                            arrayOf(
-                                "image/*",
-                                "application/pdf",
-                                "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
-                            )
-                        )
-                    },
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Text(selectedLabel ?: "إرفاق صورة جدول أو PDF أو Word (اختياري)")
+                Text(if (activeTab == 0) "إضافة موعد يدوي" else "تحليل رسالة / جدول بالذكاء")
+                TabRow(selectedTabIndex = activeTab) {
+                    Tab(selected = activeTab == 0, onClick = { activeTab = 0 }, text = { Text("يدوي") })
+                    Tab(selected = activeTab == 1, onClick = { activeTab = 1 }, text = { Text("تحليل AI") })
                 }
-                OutlinedTextField(
-                    value = messageText,
-                    onValueChange = { messageText = it },
-                    label = { Text("نص الرسالة أو ملاحظات") },
-                    minLines = 3,
-                    modifier = Modifier.fillMaxWidth()
-                )
+            }
+        },
+        text = {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                if (activeTab == 0) {
+                    OutlinedTextField(
+                        value = mTitle,
+                        onValueChange = { mTitle = it },
+                        label = { Text("العنوان (مثلاً: اختبار فسيولوجي)") },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = mCourse,
+                        onValueChange = { mCourse = it },
+                        label = { Text("اسم المادة") },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        listOf(
+                            "exam" to "اختبار",
+                            "assignment" to "تكليف",
+                            "lecture" to "محاضرة",
+                            "cancellation" to "تأجيل"
+                        ).forEach { (key, label) ->
+                            FilterChip(
+                                selected = mType == key,
+                                onClick = { mType = key },
+                                label = { Text(label) }
+                            )
+                        }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(
+                            value = mDate,
+                            onValueChange = { mDate = it },
+                            label = { Text("التاريخ (YYYY-MM-DD)") },
+                            modifier = Modifier.weight(1.2f)
+                        )
+                        OutlinedTextField(
+                            value = mStart,
+                            onValueChange = { mStart = it },
+                            label = { Text("الوقت (HH:MM)") },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                    OutlinedTextField(
+                        value = mLocation,
+                        onValueChange = { mLocation = it },
+                        label = { Text("القاعة أو الرابط (اختياري)") },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = mNotes,
+                        onValueChange = { mNotes = it },
+                        label = { Text("ملاحظات / المطلوب للمذاكرة") },
+                        minLines = 2,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("إبراز كعاجل", style = MaterialTheme.typography.bodyMedium)
+                        Switch(checked = mUrgent, onCheckedChange = { mUrgent = it })
+                    }
+                } else {
+                    OutlinedTextField(
+                        value = channelName,
+                        onValueChange = { channelName = it },
+                        label = { Text("اسم القناة / المادة") },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedButton(
+                        onClick = {
+                            filePicker.launch(
+                                arrayOf(
+                                    "image/*",
+                                    "application/pdf",
+                                    "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+                                )
+                            )
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(selectedLabel ?: "إرفاق صورة جدول أو PDF أو Word (اختياري)")
+                    }
+                    OutlinedTextField(
+                        value = messageText,
+                        onValueChange = { messageText = it },
+                        label = { Text("نص الرسالة أو ملاحظات") },
+                        minLines = 3,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
             }
         },
         confirmButton = {
-            Button(
-                onClick = { onAnalyze(channelName, messageText, selectedBytes, selectedMime) },
-                enabled = messageText.isNotBlank() || selectedBytes != null
-            ) {
-                Text("تحليل وإضافة للجدول")
+            if (activeTab == 0) {
+                Button(
+                    onClick = {
+                        onCreateManual(
+                            StudyEvent(
+                                eventType = mType,
+                                course = mCourse.trim().ifBlank { "عام" },
+                                title = mTitle.trim(),
+                                date = mDate.trim().ifBlank { null },
+                                startTime = mStart.trim().ifBlank { null },
+                                endTime = mEnd.trim().ifBlank { null },
+                                locationOrLink = mLocation.trim().ifBlank { null },
+                                notes = mNotes.trim(),
+                                rawText = mNotes.trim(),
+                                isUrgent = mUrgent,
+                                channelTitle = "إضافة يدوية",
+                                source = "manual"
+                            )
+                        )
+                    },
+                    enabled = mTitle.isNotBlank()
+                ) {
+                    Text("حفظ وجدولة التنبيه")
+                }
+            } else {
+                Button(
+                    onClick = { onAnalyze(channelName, messageText, selectedBytes, selectedMime) },
+                    enabled = messageText.isNotBlank() || selectedBytes != null
+                ) {
+                    Text("تحليل وإضافة للجدول")
+                }
             }
         },
         dismissButton = {
             TextButton(onClick = onDismiss) {
                 Text("إلغاء")
+            }
+        }
+    )
+}
+
+@Composable
+private fun EventEditorDialog(
+    event: StudyEvent,
+    onDismiss: () -> Unit,
+    onSave: (StudyEvent) -> Unit
+) {
+    var title by remember(event.id) { mutableStateOf(event.title) }
+    var course by remember(event.id) {
+        val c = event.course
+        mutableStateOf(if (c.equals("null", true) || c == "غير محدد") "" else c)
+    }
+    var type by remember(event.id) { mutableStateOf(event.eventType) }
+    var date by remember(event.id) { mutableStateOf(event.date.orEmpty()) }
+    var startTime by remember(event.id) { mutableStateOf(event.startTime.orEmpty()) }
+    var endTime by remember(event.id) { mutableStateOf(event.endTime.orEmpty()) }
+    var location by remember(event.id) { mutableStateOf(event.locationOrLink.orEmpty()) }
+    var notes by remember(event.id) { mutableStateOf(event.notes) }
+    var isUrgent by remember(event.id) { mutableStateOf(event.isUrgent) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("تعديل الموعد وضبط المنبه") },
+        text = {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                OutlinedTextField(
+                    value = title,
+                    onValueChange = { title = it },
+                    label = { Text("العنوان") },
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = course,
+                    onValueChange = { course = it },
+                    label = { Text("اسم المادة") },
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    listOf(
+                        "exam" to "اختبار",
+                        "assignment" to "تكليف",
+                        "lecture" to "محاضرة",
+                        "cancellation" to "تأجيل",
+                        "announcement" to "إعلان"
+                    ).forEach { (key, label) ->
+                        FilterChip(
+                            selected = type == key,
+                            onClick = { type = key },
+                            label = { Text(label) }
+                        )
+                    }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = date,
+                        onValueChange = { date = it },
+                        label = { Text("التاريخ (YYYY-MM-DD)") },
+                        modifier = Modifier.weight(1.2f)
+                    )
+                    OutlinedTextField(
+                        value = startTime,
+                        onValueChange = { startTime = it },
+                        label = { Text("البداية") },
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+                OutlinedTextField(
+                    value = endTime,
+                    onValueChange = { endTime = it },
+                    label = { Text("النهاية (اختياري)") },
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = location,
+                    onValueChange = { location = it },
+                    label = { Text("القاعة / الرابط") },
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = notes,
+                    onValueChange = { notes = it },
+                    label = { Text("ملاحظات") },
+                    minLines = 2,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("إبراز كعاجل", style = MaterialTheme.typography.bodyMedium)
+                    Switch(checked = isUrgent, onCheckedChange = { isUrgent = it })
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    onSave(
+                        event.copy(
+                            title = title.trim().ifBlank { event.title },
+                            course = course.trim().ifBlank { "عام" },
+                            eventType = type,
+                            date = date.trim().ifBlank { null },
+                            startTime = startTime.trim().ifBlank { null },
+                            endTime = endTime.trim().ifBlank { null },
+                            locationOrLink = location.trim().ifBlank { null },
+                            notes = notes.trim(),
+                            isUrgent = isUrgent
+                        )
+                    )
+                },
+                enabled = title.isNotBlank()
+            ) {
+                Text("حفظ التعديل")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("إلغاء")
+            }
+        }
+    )
+}
+
+@Composable
+private fun OriginalMessageDialog(
+    event: StudyEvent,
+    onDismiss: () -> Unit,
+    onEdit: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("الرسالة الأصلية من تليجرام") },
+        text = {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    text = buildString {
+                        append("القناة: ${event.channelTitle.ifBlank { "غير معروفة" }}")
+                        if (!event.messageDate.isNullOrBlank()) {
+                            append("\nتاريخ الإرسال: ${event.messageDate.replace("T", " ").take(16)}")
+                        }
+                    },
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.primary
+                )
+                HorizontalDivider()
+                Text(
+                    text = event.rawText.ifBlank { "لا يوجد نص أصلي محفوظ." },
+                    style = MaterialTheme.typography.bodyMedium
+                )
+            }
+        },
+        confirmButton = {
+            Button(onClick = onEdit) {
+                Text("تعديل الموعد")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("إغلاق")
             }
         }
     )

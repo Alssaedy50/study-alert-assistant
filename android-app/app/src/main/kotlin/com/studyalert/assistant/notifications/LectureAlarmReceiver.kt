@@ -15,7 +15,7 @@ class LectureAlarmReceiver : BroadcastReceiver() {
                 if (!settings.notificationsEnabled || !settings.morningDigestEnabled) return
                 val today = LocalDate.now().toString()
                 val horizon = LocalDate.now().plusDays(5).toString()
-                val events = store.loadCachedEvents()
+                val events = store.loadCachedEvents().filterNot { it.isDone }
                 val todayItems = events.filter { it.date == today }
                 val urgentNear = events.filter { it.isUrgent && (it.date == null || (it.date >= today && it.date <= horizon)) }
 

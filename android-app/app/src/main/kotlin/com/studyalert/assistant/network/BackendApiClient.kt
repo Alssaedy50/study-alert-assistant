@@ -3,8 +3,10 @@ package com.studyalert.assistant.network
 import android.util.Base64
 import com.studyalert.assistant.data.AuthResponse
 import com.studyalert.assistant.data.ChannelsResponse
+import com.studyalert.assistant.data.CleanupResponse
 import com.studyalert.assistant.data.EventsResponse
 import com.studyalert.assistant.data.HealthResponse
+import com.studyalert.assistant.data.SingleEventResponse
 import com.studyalert.assistant.data.StudyEvent
 import com.studyalert.assistant.data.SyncResponse
 import com.studyalert.assistant.data.TelegramChannel
@@ -116,9 +118,13 @@ class BackendApiClient {
         executeRaw(req)
     }
 
-    suspend fun syncMessages(serverUrl: String, limit: Int = 10): SyncResponse = withContext(Dispatchers.IO) {
+    suspend fun syncMessages(
+        serverUrl: String,
+        limit: Int = 20,
+        force: Boolean = false
+    ): SyncResponse = withContext(Dispatchers.IO) {
         val req = Request.Builder()
-            .url("${normalizeBaseUrl(serverUrl)}/api/sync?limit=$limit")
+            .url("${normalizeBaseUrl(serverUrl)}/api/sync?limit=$limit&force=$force")
             .post("{}".toRequestBody(mediaType))
             .build()
         executeJson(req)
@@ -130,6 +136,69 @@ class BackendApiClient {
             .get()
             .build()
         executeJson<EventsResponse>(req).events
+    }
+
+    suspend fun createEvent(serverUrl: String, event: StudyEvent): StudyEvent = withContext(Dispatchers.IO) {
+        val body = buildJsonObject {
+            put("event_type", event.eventType)
+            put("course", event.course.ifBlank { "عام" })
+            put("title", event.title)
+            if (!event.date.isNullOrBlank()) put("date", event.date)
+            if (!event.startTime.isNullOrBlank()) put("start_time", event.startTime)
+            if (!event.endTime.isNullOrBlank()) put("end_time", event.endTime)
+            if (!event.locationOrLink.isNullOrBlank()) put("location_or_link", event.locationOrLink)
+            put("notes", event.notes)
+            put("is_urgent", event.isUrgent)
+            put("channel_title", event.channelTitle.ifBlank { "إضافة يدوية" })
+        }.toString().toRequestBody(mediaType)
+
+        val req = Request.Builder()
+            .url("${normalizeBaseUrl(serverUrl)}/api/events")
+            .post(body)
+            .build()
+        executeJson<SingleEventResponse>(req).event
+    }
+
+    suspend fun updateEvent(serverUrl: String, event: StudyEvent): StudyEvent = withContext(Dispatchers.IO) {
+        val body = buildJsonObject {
+            put("event_type", event.eventType)
+            put("course", event.course.ifBlank { "عام" })
+            put("title", event.title)
+            put("date", event.date.orEmpty())
+            put("start_time", event.startTime.orEmpty())
+            put("end_time", event.endTime.orEmpty())
+            put("location_or_link", event.locationOrLink.orEmpty())
+            put("notes", event.notes)
+            put("is_urgent", event.isUrgent)
+            put("is_done", event.isDone)
+        }.toString().toRequestBody(mediaType)
+
+        val req = Request.Builder()
+            .url("${normalizeBaseUrl(serverUrl)}/api/events/${event.id}")
+            .put(body)
+            .build()
+        executeJson<SingleEventResponse>(req).event
+    }
+
+    suspend fun toggleEventDone(serverUrl: String, eventId: Int, isDone: Boolean): StudyEvent =
+        withContext(Dispatchers.IO) {
+            val body = buildJsonObject {
+                put("is_done", isDone)
+            }.toString().toRequestBody(mediaType)
+
+            val req = Request.Builder()
+                .url("${normalizeBaseUrl(serverUrl)}/api/events/$eventId/done")
+                .patch(body)
+                .build()
+            executeJson<SingleEventResponse>(req).event
+        }
+
+    suspend fun cleanupNoise(serverUrl: String): Int = withContext(Dispatchers.IO) {
+        val req = Request.Builder()
+            .url("${normalizeBaseUrl(serverUrl)}/api/events/cleanup-noise")
+            .post("{}".toRequestBody(mediaType))
+            .build()
+        executeJson<CleanupResponse>(req).removed
     }
 
     suspend fun deleteEvent(serverUrl: String, eventId: Int) = withContext(Dispatchers.IO) {

@@ -31,7 +31,7 @@ data class StudyUiState(
     val errorMessage: String? = null,
     val pendingSharedText: String? = null,
     val monitoredCount: Int = 0,
-    val installedVersion: String = "1.0.3",
+    val installedVersion: String = "1.0.4",
     val releases: List<AppReleaseInfo> = emptyList(),
     val checkingUpdates: Boolean = false,
     val updateCheckError: String? = null,
@@ -288,23 +288,130 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun syncNow() {
+    fun syncNow(force: Boolean = false, limit: Int = 20) {
         val s = _uiState.value.settings
         _uiState.update { it.copy(isLoading = true, errorMessage = null) }
         viewModelScope.launch {
             runCatching {
-                val res = backendApi.syncMessages(s.serverUrl, limit = 8)
+                val res = backendApi.syncMessages(s.serverUrl, limit = limit, force = force)
                 loadEventsInternal(s.serverUrl)
                 res
             }.onSuccess { res ->
+                val skippedText = if (res.skippedNoiseMedia > 0) " (تم تجاهل ${res.skippedNoiseMedia} ملف تفريغ/مذكرة)" else ""
                 _uiState.update {
                     it.copy(
                         isLoading = false,
-                        statusMessage = "تمت المزامنة: فحص ${res.processed} رسالة واستخراج ${res.extracted} موعد"
+                        statusMessage = "تمت المزامنة: فحص ${res.processed} رسالة واستخراج ${res.extracted} موعد$skippedText"
                     )
                 }
             }.onFailure { err ->
                 _uiState.update { it.copy(isLoading = false, errorMessage = err.message) }
+            }
+        }
+    }
+
+    fun cleanupNoise() {
+        val s = _uiState.value.settings
+        _uiState.update { it.copy(isLoading = true, errorMessage = null) }
+        viewModelScope.launch {
+            runCatching {
+                val removed = backendApi.cleanupNoise(s.serverUrl)
+                loadEventsInternal(s.serverUrl)
+                removed
+            }.onSuccess { removed ->
+                _uiState.update {
+                    it.copy(
+                        isLoading = false,
+                        statusMessage = if (removed > 0) "تم تنظيف $removed عنصر غير مهم (تفريغات/سلايدات)" else "الجدول نظيف بالفعل!"
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update { it.copy(isLoading = false, errorMessage = err.message) }
+            }
+        }
+    }
+
+    fun createManualEvent(event: StudyEvent) {
+        val s = _uiState.value.settings
+        _uiState.update { it.copy(isLoading = true, errorMessage = null) }
+        viewModelScope.launch {
+            runCatching {
+                if (s.serverUrl.isNotBlank()) {
+                    backendApi.createEvent(s.serverUrl, event)
+                    loadEventsInternal(s.serverUrl)
+                } else {
+                    val localId = (System.currentTimeMillis() % 1000000).toInt()
+                    val local = event.copy(
+                        id = localId,
+                        channelId = -1L,
+                        messageId = System.currentTimeMillis(),
+                        source = "manual"
+                    )
+                    val merged = listOf(local) + _uiState.value.events
+                    store.saveCachedEvents(merged)
+                    NotificationHelper.scheduleAllAlarms(getApplication(), merged, s)
+                    _uiState.update { it.copy(events = merged) }
+                }
+            }.onSuccess {
+                _uiState.update {
+                    it.copy(isLoading = false, statusMessage = "تم إضافة الموعد وجدولة تنبيهاته بنجاح")
+                }
+            }.onFailure { err ->
+                _uiState.update { it.copy(isLoading = false, errorMessage = err.message) }
+            }
+        }
+    }
+
+    fun updateEvent(event: StudyEvent) {
+        val s = _uiState.value.settings
+        _uiState.update { it.copy(isLoading = true, errorMessage = null) }
+        viewModelScope.launch {
+            runCatching {
+                if (event.id > 0 && s.serverUrl.isNotBlank()) {
+                    backendApi.updateEvent(s.serverUrl, event)
+                    loadEventsInternal(s.serverUrl)
+                } else {
+                    val updated = _uiState.value.events.map {
+                        if (it.id == event.id && it.messageId == event.messageId) event else it
+                    }
+                    store.saveCachedEvents(updated)
+                    NotificationHelper.scheduleAllAlarms(getApplication(), updated, s)
+                    _uiState.update { it.copy(events = updated) }
+                }
+            }.onSuccess {
+                _uiState.update {
+                    it.copy(isLoading = false, statusMessage = "تم تحديث الموعد وإعادة ضبط المنبه")
+                }
+            }.onFailure { err ->
+                _uiState.update { it.copy(isLoading = false, errorMessage = err.message) }
+            }
+        }
+    }
+
+    fun toggleEventDone(event: StudyEvent) {
+        val s = _uiState.value.settings
+        val newDone = !event.isDone
+        val app = getApplication<Application>()
+        if (newDone) {
+            runCatching { NotificationHelper.cancelEventAlarms(app, event) }
+        }
+        viewModelScope.launch {
+            val optimistic = _uiState.value.events.map {
+                if (it.id == event.id && it.messageId == event.messageId) it.copy(isDone = newDone, isUrgent = if (newDone) false else it.isUrgent) else it
+            }
+            store.saveCachedEvents(optimistic)
+            runCatching { NotificationHelper.scheduleAllAlarms(app, optimistic, s) }
+            _uiState.update {
+                it.copy(
+                    events = optimistic,
+                    statusMessage = if (newDone) "تم تعليم الموعد كمُنجز وإلغاء منبهه" else "تمت إعادة الموعد إلى القائمة النشطة"
+                )
+            }
+            runCatching {
+                if (event.id > 0 && s.serverUrl.isNotBlank()) {
+                    backendApi.toggleEventDone(s.serverUrl, event.id, newDone)
+                    loadEventsInternal(s.serverUrl)
+                }
             }
         }
     }

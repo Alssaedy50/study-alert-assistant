@@ -1,5 +1,6 @@
 import asyncio
 import time
+from datetime import timedelta, timezone
 from typing import Dict, List, Optional, Tuple
 from telethon import TelegramClient, events
 from telethon.errors import FloodWaitError, SessionPasswordNeededError
@@ -27,11 +28,80 @@ SUPPORTED_MIMES = {
     "text/plain",
 }
 
+_SKIP_MEDIA_KEYWORDS = (
+    "تفريغ",
+    "تفريغات",
+    "ملزمة",
+    "مذكرة",
+    "ملخص",
+    "سلايد",
+    "سلايدات",
+    "slide",
+    "slides",
+    "transcript",
+    "handout",
+    "notes",
+    "تسجيل",
+    "محاضرة صوتية",
+)
+
+_KEEP_MEDIA_KEYWORDS = (
+    "جدول",
+    "اختبار",
+    "امتحان",
+    "كويز",
+    "تأجيل",
+    "إلغاء",
+    "الغاء",
+    "تعديل",
+    "تغيير",
+    "مواعيد",
+    "موعد",
+    "تكليف",
+    "مشروع",
+    "تسليم",
+    "عاجل",
+    "هام",
+    "مهم",
+    "exam",
+    "quiz",
+    "schedule",
+    "timetable",
+    "deadline",
+)
+
+# Track consecutive failures per (channel_id, msg_id) so one bad file never stalls syncing forever
+_MSG_FAIL_COUNTS: Dict[Tuple[int, int], int] = {}
+_YEMEN_TZ = timezone(timedelta(hours=3))
+
+
+def _format_msg_date_yemen(msg) -> Optional[str]:
+    dt = getattr(msg, "date", None)
+    if not dt:
+        return None
+    try:
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt.astimezone(_YEMEN_TZ).isoformat(timespec="seconds")
+    except Exception:
+        return dt.isoformat()
+
+
+def _should_skip_document(file_name: Optional[str], caption: str) -> bool:
+    combined = f"{file_name or ''} {caption or ''}".lower()
+    has_skip = any(kw in combined for kw in _SKIP_MEDIA_KEYWORDS)
+    has_keep = any(kw in combined for kw in _KEEP_MEDIA_KEYWORDS)
+    return has_skip and not has_keep
+
 
 async def _extract_message_media(msg) -> Tuple[Optional[bytes], Optional[str], Optional[str]]:
+    caption = getattr(msg, "raw_text", "") or ""
     if getattr(msg, "photo", None):
+        # Skip slide-revision photo dumps only if caption explicitly says slides without schedule keywords
+        if _should_skip_document(None, caption):
+            return None, None, None
         data = await msg.download_media(file=bytes)
-        await asyncio.sleep(0.25)
+        await asyncio.sleep(0.2)
         if data and len(data) <= MAX_MEDIA_BYTES:
             return data, "image/jpeg", "photo.jpg"
     doc = getattr(msg, "document", None)
@@ -44,8 +114,10 @@ async def _extract_message_media(msg) -> Tuple[Optional[bytes], Optional[str], O
                 if hasattr(attr, "file_name"):
                     file_name = attr.file_name
                     break
+            if _should_skip_document(file_name, caption):
+                return None, None, file_name
             data = await msg.download_media(file=bytes)
-            await asyncio.sleep(0.25)
+            await asyncio.sleep(0.2)
             if data:
                 return data, mime, file_name
     return None, None, None
@@ -81,7 +153,7 @@ class TelegramMonitorService:
                 api_hash,
                 device_model="StudyAlert Reader",
                 system_version="Android Cloud",
-                app_version="2.1",
+                app_version="2.2",
                 lang_code="ar",
                 flood_sleep_threshold=30,
             )
@@ -190,9 +262,19 @@ class TelegramMonitorService:
             if not text.strip() and not media_bytes:
                 return
 
+            reply_context = None
+            try:
+                if event.message.is_reply:
+                    rep = await event.message.get_reply_message()
+                    if rep and (rep.raw_text or "").strip():
+                        rep_date = _format_msg_date_yemen(rep) or ""
+                        reply_context = f"[{rep_date[:16]}] {rep.raw_text.strip()[:500]}"
+            except Exception:
+                pass
+
             chat = await event.get_chat()
             title = getattr(chat, "title", "قناة دراسية")
-            msg_date = event.message.date.isoformat() if event.message.date else None
+            msg_date = _format_msg_date_yemen(event.message)
 
             try:
                 parsed_events = await asyncio.to_thread(
@@ -208,17 +290,22 @@ class TelegramMonitorService:
                     file_name,
                     groq_key,
                     openrouter_key,
+                    reply_context,
+                    None,
+                    "telegram",
                 )
                 for ev in parsed_events:
                     save_event(ev)
-                set_last_scanned_msg_id(event.chat_id, event.message.id)
+                prev_id = get_last_scanned_msg_id(event.chat_id)
+                if event.message.id > prev_id:
+                    set_last_scanned_msg_id(event.chat_id, event.message.id)
             except Exception as exc:
                 print(f"[AI Listener Error] {exc}")
 
         self._listener_started = True
 
     async def sync_recent_messages(
-        self, limit_per_channel: int = 8, force: bool = False
+        self, limit_per_channel: int = 20, force: bool = False
     ) -> dict:
         cooldown_until = float(get_config("telegram_cooldown_until", "0") or 0)
         now_ts = time.time()
@@ -245,11 +332,14 @@ class TelegramMonitorService:
         if not monitored_ids:
             return {"processed": 0, "extracted": 0, "errors": 0, "last_error": None}
 
-        safe_limit = min(max(int(limit_per_channel), 1), 10)
+        safe_limit = min(max(int(limit_per_channel), 1), 30)
         tasks_input = []
-        max_seen_map: Dict[int, int] = {}
-        last_seen_map: Dict[int, int] = {}
+        channel_max_seen: Dict[int, int] = {}
+        channel_last_seen: Dict[int, int] = {}
+        channel_fetch_ok: Dict[int, bool] = {}
+        channel_msg_errors: Dict[int, int] = {}
         error_count = 0
+        skipped_media = 0
         last_error: Optional[str] = None
 
         for idx_ch, channel_id in enumerate(monitored_ids):
@@ -259,32 +349,71 @@ class TelegramMonitorService:
                 entity = await client.get_entity(channel_id)
                 title = getattr(entity, "title", "قناة دراسية")
                 last_seen = 0 if force else get_last_scanned_msg_id(channel_id)
-                last_seen_map[channel_id] = last_seen
+                channel_last_seen[channel_id] = last_seen
                 max_seen = last_seen
+                channel_msg_errors[channel_id] = 0
 
+                # Fetch newest `safe_limit` messages, then reverse to oldest->newest for rich context building
+                fetched = []
                 async for msg in client.iter_messages(entity, limit=safe_limit):
-                    if not force and msg.id <= last_seen:
-                        continue
-                    text = msg.raw_text or ""
-                    media_bytes, mime_type, file_name = await _extract_message_media(msg)
+                    fetched.append(msg)
+                fetched.reverse()
+
+                msg_text_by_id: Dict[int, str] = {}
+                recent_buffer: List[str] = []
+
+                for msg in fetched:
+                    raw_txt = (msg.raw_text or "").strip()
+                    mdate = _format_msg_date_yemen(msg)
+                    if raw_txt:
+                        msg_text_by_id[msg.id] = f"[{(mdate or '')[:16]}] {raw_txt[:450]}"
+
+                    # Build context before checking skip so earlier messages still provide context
+                    reply_context = None
+                    reply_to_id = getattr(msg, "reply_to_msg_id", None)
+                    if reply_to_id:
+                        if reply_to_id in msg_text_by_id:
+                            reply_context = msg_text_by_id[reply_to_id]
+                        elif force or msg.id > last_seen:
+                            try:
+                                rep = await msg.get_reply_message()
+                                if rep and (rep.raw_text or "").strip():
+                                    rep_d = _format_msg_date_yemen(rep) or ""
+                                    reply_context = f"[{rep_d[:16]}] {rep.raw_text.strip()[:450]}"
+                                    msg_text_by_id[rep.id] = reply_context
+                            except Exception:
+                                pass
+
+                    recent_ctx = "\n".join(recent_buffer[-3:]) if recent_buffer else None
+
                     if msg.id > max_seen:
                         max_seen = msg.id
-                    if not text.strip() and not media_bytes:
-                        continue
-                    msg_date = msg.date.isoformat() if msg.date else None
-                    tasks_input.append(
-                        (
-                            channel_id,
-                            title,
-                            msg.id,
-                            text,
-                            msg_date,
-                            media_bytes,
-                            mime_type,
-                            file_name,
-                        )
-                    )
-                max_seen_map[channel_id] = max_seen
+
+                    if force or msg.id > last_seen:
+                        media_bytes, mime_type, file_name = await _extract_message_media(msg)
+                        if not media_bytes and file_name and _should_skip_document(file_name, raw_txt):
+                            skipped_media += 1
+                        if raw_txt or media_bytes:
+                            tasks_input.append(
+                                (
+                                    channel_id,
+                                    title,
+                                    msg.id,
+                                    raw_txt,
+                                    mdate,
+                                    media_bytes,
+                                    mime_type,
+                                    file_name,
+                                    reply_context,
+                                    recent_ctx,
+                                )
+                            )
+
+                    if raw_txt:
+                        recent_buffer.append(f"[{(mdate or '')[:16]}] {raw_txt[:220]}")
+
+                channel_max_seen[channel_id] = max_seen
+                channel_fetch_ok[channel_id] = True
             except FloodWaitError as fw:
                 wait_s = int(getattr(fw, "seconds", 60)) + 5
                 set_config("telegram_cooldown_until", str(time.time() + wait_s))
@@ -293,6 +422,7 @@ class TelegramMonitorService:
                 print(f"[Telegram FloodWait Guard] Sleeping off for {wait_s}s")
                 break
             except Exception as exc:
+                channel_fetch_ok[channel_id] = False
                 error_count += 1
                 last_error = str(exc)
                 print(f"[Sync Channel Error channel={channel_id}] {exc}")
@@ -303,7 +433,7 @@ class TelegramMonitorService:
 
         async def _analyze_one(item):
             nonlocal extracted_count, error_count, last_error
-            cid, title, mid, txt, mdate, mbytes, mtype, fname = item
+            cid, title, mid, txt, mdate, mbytes, mtype, fname, reply_ctx, recent_ctx = item
             async with sem:
                 try:
                     parsed_events = await asyncio.to_thread(
@@ -319,22 +449,38 @@ class TelegramMonitorService:
                         fname,
                         groq_key,
                         openrouter_key,
+                        reply_ctx,
+                        recent_ctx,
+                        "telegram",
                     )
                     for ev in parsed_events:
                         save_event(ev)
                         extracted_count += 1
+                    _MSG_FAIL_COUNTS.pop((cid, mid), None)
                 except Exception as msg_exc:
+                    fail_key = (cid, mid)
+                    attempts = _MSG_FAIL_COUNTS.get(fail_key, 0) + 1
+                    _MSG_FAIL_COUNTS[fail_key] = attempts
                     error_count += 1
                     last_error = str(msg_exc)
-                    print(f"[AI Msg Error channel={cid} msg={mid}] {msg_exc}")
+                    # Only block channel cursor for first 2 retries on a failing message
+                    if attempts < 2:
+                        channel_msg_errors[cid] = channel_msg_errors.get(cid, 0) + 1
+                    print(f"[AI Msg Error channel={cid} msg={mid} attempt={attempts}] {msg_exc}")
 
         if tasks_input:
             await asyncio.gather(*(_analyze_one(it) for it in tasks_input))
 
-        if error_count == 0:
-            for cid, max_id in max_seen_map.items():
-                if max_id > last_seen_map.get(cid, 0):
+        # Advance cursor PER CHANNEL independently so one failing message/channel never blocks others
+        for cid, fetch_ok in channel_fetch_ok.items():
+            if not fetch_ok:
+                continue
+            if channel_msg_errors.get(cid, 0) == 0:
+                max_id = channel_max_seen.get(cid, 0)
+                if max_id > channel_last_seen.get(cid, 0):
                     set_last_scanned_msg_id(cid, max_id)
+
+        if error_count == 0:
             if processed > 0:
                 set_config("last_ai_status", "ok")
         elif last_error:
@@ -343,6 +489,7 @@ class TelegramMonitorService:
         return {
             "processed": processed,
             "extracted": extracted_count,
+            "skipped_noise_media": skipped_media,
             "errors": error_count,
             "last_error": last_error,
         }
